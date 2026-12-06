@@ -15,6 +15,13 @@
       "when": 1783608706045,
       "tag": "0001_tiny_robin_chapel",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796599007799,
+      "tag": "0002_mixed_the_professor",
+      "breakpoints": true
     }
   ]
 }

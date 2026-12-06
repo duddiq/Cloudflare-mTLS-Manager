@@ -7,12 +7,13 @@ export const users = sqliteTable("users", {
 });
 
 export const certificates = sqliteTable("certificates", {
-  id: text("id").primaryKey(), // Cloudflare Certificate ID
+  id: text("id").primaryKey(), // Row id (local UUID; legacy/imported rows use the Cloudflare id)
+  cfCertificateId: text("cf_certificate_id"), // Cloudflare Certificate ID; NULL while pending
   issuedTo: text("issued_to").notNull().references(() => users.email), // User who owns the cert
   commonName: text("common_name").notNull(),
   validityDays: integer("validity_days").notNull(),
   certificatePem: text("certificate_pem").notNull(),
-  status: text("status").notNull(), // e.g. "active", "revoked"
+  status: text("status").notNull(), // "pending", "active", "revoked", ...
   expiresOn: text("expires_on").notNull(),
   fingerprintSha256: text("fingerprint_sha256"),
   serialNumber: text("serial_number"),
