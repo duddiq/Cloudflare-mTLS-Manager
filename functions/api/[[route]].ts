@@ -2,6 +2,7 @@
 
 import { Hono } from 'hono';
 import { handle } from 'hono/cloudflare-pages';
+import { HTTPException } from 'hono/http-exception';
 import { drizzle } from 'drizzle-orm/d1';
 import { certificates, users, appMetadata, hostnameAssociations } from '../../src/db/schema';
 import { eq, desc } from 'drizzle-orm';
@@ -22,6 +23,45 @@ type Env = {
 };
 
 const app = new Hono<{ Bindings: Env; Variables: { userEmail: string } }>().basePath('/api');
+
+function newErrorId(): string {
+  return crypto.randomUUID().slice(0, 8);
+}
+
+const NO_SUCH_TABLE_HINT = 'Database schema looks missing. Pages does not run D1 migrations on deploy: run `npm run db:migrate:remote` (or `db:migrate:local` for local dev).';
+
+/** Walk the err.cause chain (Drizzle wraps the driver error) looking for "no such table". */
+function hasNoSuchTable(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: any = err;
+  for (let i = 0; cur && i < 10 && !seen.has(cur); i++) {
+    seen.add(cur);
+    const msg = typeof cur === 'string' ? cur : cur.message;
+    if (typeof msg === 'string' && /no such table/i.test(msg)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return c.json({ error: err.message, status: err.status }, err.status);
+  }
+  // A malformed request body (c.req.json() on invalid JSON) is the client's fault.
+  if (err instanceof SyntaxError) {
+    return c.json({ error: 'Invalid JSON in request body', status: 400 }, 400);
+  }
+  // Log full detail (may contain SQL and bound params) server-side only.
+  const errorId = newErrorId();
+  console.error(`[${errorId}] Unhandled error on ${c.req.method} ${c.req.path}:`, err);
+  const body: { error: string; status: 500; errorId: string; hint?: string } = {
+    error: `Internal server error (ref ${errorId})`,
+    status: 500,
+    errorId
+  };
+  if (hasNoSuchTable(err)) body.hint = NO_SUCH_TABLE_HINT;
+  return c.json(body, 500);
+});
 
 app.use('*', async (c, next) => {
   const isProduction = c.env.ENVIRONMENT === 'production';
@@ -468,25 +508,59 @@ app.post('/certs', async (c) => {
     }
   }
 
-  // Ensure the target user exists to satisfy foreign key constraints
-  await db.insert(users).values({
-    email: issuedTo,
-    role: 'user',
-    createdAt: new Date().toISOString()
-  }).onConflictDoNothing().run();
+  try {
+    // Ensure the target user exists to satisfy foreign key constraints
+    await db.insert(users).values({
+      email: issuedTo,
+      role: 'user',
+      createdAt: new Date().toISOString()
+    }).onConflictDoNothing().run();
 
-  await db.insert(certificates).values({
-    id: certData.id,
-    issuedTo,
-    commonName: certData.common_name,
-    validityDays: certData.validity_days,
-    certificatePem: certData.certificate,
-    status: certData.status,
-    expiresOn: certData.expires_on,
-    fingerprintSha256: certData.fingerprint_sha256,
-    serialNumber: certData.serial_number,
-    createdAt: new Date().toISOString()
-  }).run();
+    await db.insert(certificates).values({
+      id: certData.id,
+      issuedTo,
+      commonName: certData.common_name,
+      validityDays: certData.validity_days,
+      certificatePem: certData.certificate,
+      status: certData.status,
+      expiresOn: certData.expires_on,
+      fingerprintSha256: certData.fingerprint_sha256,
+      serialNumber: certData.serial_number,
+      createdAt: new Date().toISOString()
+    }).run();
+  } catch (dbErr) {
+    // The certificate may already exist at Cloudflare. Never lose its handle:
+    // try to roll it back and always report id, common name and the real outcome.
+    const errorId = newErrorId();
+    const isMockCert = String(certData.id).startsWith('mock-');
+    let rolledBack = isMockCert; // mock certs exist nowhere else
+    if (!isMockCert && hasCredentials) {
+      try {
+        const delRes = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${certData.id}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${apiToken}` }
+        });
+        rolledBack = delRes.ok;
+        if (!delRes.ok) {
+          console.error(`[${errorId}] Rollback of Cloudflare certificate ${certData.id} FAILED: HTTP ${delRes.status}`, await delRes.text().catch(() => ''));
+        }
+      } catch (rollbackErr) {
+        console.error(`[${errorId}] Rollback of Cloudflare certificate ${certData.id} FAILED:`, rollbackErr);
+      }
+    }
+    console.error(`[${errorId}] DB write failed after creating certificate ${certData.id} (${certData.common_name}); rolled_back=${rolledBack}`, dbErr);
+    const hint = hasNoSuchTable(dbErr) ? NO_SUCH_TABLE_HINT : undefined;
+    return c.json({
+      error: rolledBack
+        ? 'Certificate was created but could not be saved; it was rolled back at Cloudflare. Please retry.'
+        : `Certificate ${certData.id} was created at Cloudflare but could not be saved, and the rollback FAILED. Delete it manually in Cloudflare.`,
+      status: 500,
+      errorId,
+      hint,
+      rolled_back: rolledBack,
+      certificate: { id: certData.id, commonName: certData.common_name }
+    }, 500);
+  }
 
   return c.json({
     success: true,
