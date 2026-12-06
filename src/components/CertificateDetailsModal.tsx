@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { X, Copy, Check, Download, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2 } from 'lucide-react';
 import type { Certificate } from '../types';
 import { format } from 'date-fns';
+import { readJson } from '../lib/http';
 
 interface DetailsModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
         certificate.issuedTo = editIssuedTo;
         if (onUpdate) onUpdate();
       } else {
-        const errData = await res.json() as { error?: string };
+        const errData = await readJson<{ error?: string }>(res);
         setEditError(errData.error || 'Failed to save metadata.');
       }
     } catch (err) {

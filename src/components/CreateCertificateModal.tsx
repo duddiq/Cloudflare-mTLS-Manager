@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { X, Lock, FileKey2 } from 'lucide-react';
 import forge from 'node-forge';
+import { readJson } from '../lib/http';
 
 function downloadFile(binaryData: string, filename: string) {
   const buffer = new ArrayBuffer(binaryData.length);
@@ -86,10 +87,20 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json() as any;
+      const data = await readJson<any>(res);
 
-      if (!res.ok || !data.certificate) {
-        throw new Error(data.error || 'Failed to create certificate');
+      if (!res.ok || !data.certificate?.certificatePem) {
+        let message = data.error || 'Failed to create certificate';
+        // The server may have created the certificate at Cloudflare before failing:
+        // always show its id so the operator can find or delete it.
+        if (data.certificate?.id) {
+          message += ` [Cloudflare certificate id: ${data.certificate.id}, CN: ${data.certificate.commonName}, ` +
+            (data.rolled_back
+              ? 'automatically rolled back (deleted)]'
+              : 'NOT rolled back — it still exists at Cloudflare and must be deleted manually]');
+        }
+        if (data.errorId) message += ` (ref ${data.errorId})`;
+        throw new Error(message);
       }
 
       setStatusText('Packaging .p12 file locally...');
