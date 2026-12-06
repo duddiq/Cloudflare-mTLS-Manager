@@ -1307,15 +1307,16 @@ export default function App() {
                           >
                             <td className="px-6 py-4">
                               <div className="flex items-center gap-3">
-                                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${cert.status === 'active' ? 'bg-green-100 dark:bg-green-950/40' : 'bg-red-100 dark:bg-red-950/40'}`}>
-                                  <Key className={`w-4 h-4 ${cert.status === 'active' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`} />
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${cert.status === 'active' ? 'bg-green-100 dark:bg-green-950/40' : cert.status === 'pending' ? 'bg-amber-100 dark:bg-amber-950/40' : 'bg-red-100 dark:bg-red-950/40'}`}>
+                                  <Key className={`w-4 h-4 ${cert.status === 'active' ? 'text-green-600 dark:text-green-400' : cert.status === 'pending' ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'}`} />
                                 </div>
                                 <span className="font-medium text-gray-900 dark:text-gray-100">{cert.commonName}</span>
                               </div>
                             </td>
                             <td className="px-6 py-4">
-                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${cert.status === 'active' ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-400' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400'
-                                }`}>
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${cert.status === 'active' ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-400' : cert.status === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-400' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400'
+                                }`}
+                                title={cert.status === 'pending' ? 'Issuance started but not completed. If this stays pending, the request was interrupted; check Cloudflare using the certificate details.' : undefined}>
                                 {cert.status.charAt(0).toUpperCase() + cert.status.slice(1)}
                               </span>
                             </td>
@@ -1323,7 +1324,7 @@ export default function App() {
                               {cert.issuedTo}
                             </td>
                             <td className="px-6 py-4 text-gray-600 dark:text-gray-400">
-                              {format(new Date(cert.expiresOn), 'MMM d, yyyy')}
+                              {cert.expiresOn ? format(new Date(cert.expiresOn), 'MMM d, yyyy') : '—'}
                             </td>
                             <td className="px-6 py-4">
                               <span className="font-mono text-xs text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded">
@@ -1331,7 +1332,9 @@ export default function App() {
                               </span>
                             </td>
                             <td className="px-6 py-4 text-right">
-                              {cert.status === 'active' ? (
+                              {cert.status === 'pending' ? (
+                                <span className="text-xs text-amber-600 dark:text-amber-400">Pending</span>
+                              ) : cert.status === 'active' ? (
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();

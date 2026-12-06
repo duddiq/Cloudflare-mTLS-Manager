@@ -92,12 +92,13 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
       if (!res.ok || !data.certificate?.certificatePem) {
         let message = data.error || 'Failed to create certificate';
         // The server may have created the certificate at Cloudflare before failing:
-        // always show its id so the operator can find or delete it.
-        if (data.certificate?.id) {
-          message += ` [Cloudflare certificate id: ${data.certificate.id}, CN: ${data.certificate.commonName}, ` +
-            (data.rolled_back
-              ? 'automatically rolled back (deleted)]'
-              : 'NOT rolled back — it still exists at Cloudflare and must be deleted manually]');
+        // always show its id so the operator can find it in the Cloudflare dashboard.
+        // Cloudflare never deletes client certificates; "revoked" is the best outcome.
+        if (data.certificate?.cfCertificateId) {
+          message += ` [Cloudflare certificate id: ${data.certificate.cfCertificateId}, CN: ${data.certificate.commonName}, ` +
+            (data.revoked
+              ? 'the certificate was revoked at Cloudflare; the revoked record remains there and cannot be removed]'
+              : 'NOT revoked — it is still valid at Cloudflare and must be revoked manually using this id]');
         }
         if (data.errorId) message += ` (ref ${data.errorId})`;
         throw new Error(message);
