@@ -8,7 +8,7 @@ crons = ["0 8 * * *"] # Run daily at 8:00 AM
 [[d1_databases]]
 binding = "DB"
 database_name = "mtls-db-preview"
-database_id = "a301fbf7-e335-472e-a7a1-83dd11d9950c"
+database_id = "43c77110-644b-4779-8766-b09a1722d0c0"
 
 [env.production]
 [[env.production.d1_databases]]

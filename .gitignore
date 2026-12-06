@@ -16,6 +16,9 @@ out
 # Cloudflare Wrangler local state (contains SQLite databases, local KV, etc.)
 .wrangler/
 
+# Git worktrees used by automated tasks
+.worktrees/
+
 # System / OS files
 .DS_Store
 Thumbs.db
