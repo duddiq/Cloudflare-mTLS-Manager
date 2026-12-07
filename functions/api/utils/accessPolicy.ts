@@ -9,10 +9,13 @@ export const SERVICE_KEY_PREFIX = 'service:';
 
 /**
  * Name of the JWT claim that carries the service token's Client ID.
- * Set this after the S0 observation step (design §3.2 step 5); it is deliberately not guessed.
- * `null` means the service path stays disabled (fails closed).
+ *
+ * Observed on a live preview deployment (ACCESS_DEBUG_CLAIMS=1): the Access service-token
+ * assertion carries aud, common_name, exp, h_INTERNAL_DO_NOT_USE, iat, iss, policy_id, sub,
+ * type, and `common_name` holds the `<32 hex>.access` Client ID. Token lifetime was 86400 s.
+ * `null` keeps the service path disabled (fails closed); it is non-null from that observation on.
  */
-export const CLIENT_ID_CLAIM: string | null = null;
+export const CLIENT_ID_CLAIM: string | null = 'common_name';
 
 export function serviceUserKey(clientId: string): string {
   return SERVICE_KEY_PREFIX + clientId;

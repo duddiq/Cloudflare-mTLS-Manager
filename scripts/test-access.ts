@@ -75,7 +75,7 @@ describe('accessPolicy', () => {
   test('constants', () => {
     assert.equal(SERVICE_FLAG_KEY, 'service_accounts_enabled');
     assert.equal(SERVICE_KEY_PREFIX, 'service:');
-    assert.equal(CLIENT_ID_CLAIM, null);
+    assert.equal(CLIENT_ID_CLAIM, 'common_name');
   });
 
   test('serviceUserKey / isServiceKey', () => {
@@ -273,8 +273,10 @@ describe('verifyAccessJwt', () => {
     delete p[CLAIM];
     expectInvalid(await verifyAccessJwt(await sign(key, p), opts));
     expectInvalid(await verifyAccessJwt(await sign(key, basePayload({ [CLAIM]: '' })), opts));
-    // default CLIENT_ID_CLAIM is null: path stays disabled
-    expectInvalid(await verifyAccessJwt(await sign(key, basePayload()), { teamDomain: TEAM, audience: AUD }));
+    // the module default (CLIENT_ID_CLAIM = 'common_name') resolves it without an explicit override
+    const viaDefault = await verifyAccessJwt(await sign(key, basePayload()), { teamDomain: TEAM, audience: AUD });
+    assert.ok(!('error' in viaDefault));
+    assert.equal(viaDefault.clientId, 'client-abc.access');
   });
 
   test('invalid configuration is rejected without a fetch', async () => {
