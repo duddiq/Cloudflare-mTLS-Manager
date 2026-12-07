@@ -132,9 +132,43 @@ This project is optimized for native deployment via **Cloudflare Pages**.
 ### Step 2b: Apply D1 migrations (required, not automatic)
 **Cloudflare Pages does not run D1 migrations on deploy.** A fresh or upgraded database has no schema until you apply the migrations yourself, and the API will fail with `no such table` errors until you do:
 ```bash
-npm run db:migrate:remote
+npm run db:migrate:remote    # production database
+npm run db:migrate:preview   # preview database (resolves preview_database_id)
 ```
 Re-run this after every deploy that adds a file under `migrations/`. (`db:migrate:local` / `db:setup` only affect the local development database.)
+
+#### Optional: apply them automatically during the Pages build
+
+`npm run build` has a `prebuild` step (`scripts/migrate.js`) that can apply pending migrations for you. Because Pages runs the build command **before** it publishes the deployment, this guarantees that the schema is never behind the code that depends on it.
+
+It relies on the variables Pages injects into the build (`CF_PAGES`, `CF_PAGES_BRANCH`) and selects the target itself:
+
+| Build | Target |
+| --- | --- |
+| `CF_PAGES_BRANCH` = `main` (production branch) | production database (`--remote`) |
+| any other branch (preview deployments) | preview database (`--remote --preview`) |
+| no `CF_PAGES` (local `npm run build`) | **skipped** — a local build never touches a remote database |
+
+To use it, set the build command to `npm run build` (the default for this project) and make sure the build environment can reach the database: **Settings -> Variables and secrets** are available at build time as well as at runtime.
+
+#### Credentials for the build step
+
+The account that **owns the D1 database** is not necessarily the account the application uses at runtime. A Pages project binds a database from its own account, while the app's own `CLOUDFLARE_API_TOKEN` may point at a different (for example test) account. Use a dedicated pair for migrations:
+
+*   `D1_MIGRATE_API_TOKEN` — token with **D1 write** in the account that owns the database.
+*   `D1_MIGRATE_ACCOUNT_ID` — that account's ID.
+
+If they are absent, the step falls back to `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`, which is correct only when those belong to the database's account. The build log prints which pair it used and which account it targeted. When the credentials cannot reach the database (Cloudflare error `7403` / "not authorized to access this service"), the step prints an explicit hint instead of a bare wrangler stack trace.
+
+A failing migration fails the build, so a deployment cannot ship ahead of a schema it needs; missing credentials, by contrast, only skip the step with a warning.
+
+Escape hatches:
+*   `MIGRATE_ON_BUILD=off` — skip the step entirely (e.g. while debugging a deploy).
+*   `MIGRATE_DRY_RUN=1` — print the command that would run without executing it.
+*   `PRODUCTION_BRANCH=release` — treat a branch other than `main` as production.
+*   `D1_DATABASE_NAME=other-db` — target a different database name/binding.
+
+Keep migrations additive and nullable (like `0002` and `0003` in this repo): they run against the database **before** the new code is live, so a destructive change would break the currently deployed version for the duration of the build.
 
 ### Step 3: Configure Environment Variables
 In your Pages project settings, go to **Settings** -> **Variables and secrets**. Define the following variables under **Production**:
