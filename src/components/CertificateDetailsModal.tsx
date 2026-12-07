@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { X, Copy, Check, Download, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2 } from 'lucide-react';
+import { X, Copy, Check, Download, Share2, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2 } from 'lucide-react';
 import type { Certificate } from '../types';
 import { format } from 'date-fns';
 import { readJson } from '../lib/http';
+import { downloadBlob, shareOrDownload } from '../lib/shareFile';
 
 interface DetailsModalProps {
   isOpen: boolean;
@@ -16,6 +17,7 @@ interface DetailsModalProps {
 
 export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke, onRestore, onUpdate, isAdmin }: DetailsModalProps) {
   const [copied, setCopied] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editCommonName, setEditCommonName] = useState('');
   const [editIssuedTo, setEditIssuedTo] = useState('');
@@ -45,18 +47,21 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
   };
 
   const handleDownload = () => {
-    const blob = new Blob([certificate.certificatePem], { type: 'application/x-x509-ca-cert' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.style.display = 'none';
-    a.href = url;
-    a.download = `${certificate.commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.crt`;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-      window.URL.revokeObjectURL(url);
-    }, 300);
+    const filename = `${certificate.commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.crt`;
+    downloadBlob(certificate.certificatePem, filename, 'application/x-x509-ca-cert');
+  };
+
+  /**
+   * iOS hands a downloaded .crt to the profile/keychain flow, so the file cannot be picked by
+   * another app afterwards. The share sheet is the only way to put it in Files.
+   */
+  const handleShare = async () => {
+    setShareError(null);
+    const filename = `${certificate.commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.crt`;
+    const outcome = await shareOrDownload(certificate.certificatePem, filename, 'application/x-x509-ca-cert');
+    if (outcome === 'unavailable') {
+      setShareError('This browser cannot open the share sheet. Use "Download .crt" instead.');
+    }
   };
 
   const handleSave = async () => {
@@ -242,8 +247,19 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
                   <Download className="w-3.5 h-3.5" />
                   Download .crt
                 </button>
+                <button
+                  onClick={handleShare}
+                  title="Save the certificate file to Files (iOS) or share it with another app"
+                  className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300 font-medium px-2 py-1 rounded hover:bg-indigo-50 dark:hover:bg-indigo-950/45 transition-colors"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  Share
+                </button>
               </div>
             </div>
+            {shareError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{shareError}</p>
+            )}
             <div className="relative">
               <pre className="w-full text-[11px] font-mono p-4 bg-gray-900 text-gray-300 rounded-xl border border-gray-800 overflow-x-auto max-h-48 overflow-y-auto leading-relaxed select-all">
                 {certificate.certificatePem}
