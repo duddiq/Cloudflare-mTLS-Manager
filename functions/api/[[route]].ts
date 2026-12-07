@@ -431,6 +431,7 @@ async function syncMtlsSecurityRule(
     }
 
     // 5. Discover via phase entrypoint
+    let rulesetCreated = false;
     const entrypointRes = await fetch(
       `https://api.cloudflare.com/client/v4/zones/${zoneId}/rulesets/phases/http_request_firewall_custom/entrypoint`,
       {
@@ -515,11 +516,46 @@ async function syncMtlsSecurityRule(
         console.log(`SecurityRule: Created new rule ${ruleId}.`);
       }
     } else if (entrypointRes.status === 404) {
-      // No custom rules exist yet for this zone — we need to create a ruleset + rule
-      // This happens when the zone has never had a custom WAF rule.
-      // We cannot create a phase entrypoint directly; instead, we create a ruleset.
-      console.log('SecurityRule: No custom rules phase entrypoint found. This zone has no custom rules yet.');
-      return { success: false, error: 'No WAF Custom Rules ruleset found for this zone. Please create at least one custom rule in the Cloudflare Dashboard first, then retry.' };
+      // No custom rules ruleset exists yet (the zone has never had a custom rule).
+      // Create the phase entrypoint with our rule in a single PUT. This is safe only
+      // because the ruleset does not exist: PUT replaces the whole rule list.
+      console.log('SecurityRule: No custom rules phase entrypoint found. Creating ruleset with mTLS rule...');
+
+      const putRes = await fetch(
+        `https://api.cloudflare.com/client/v4/zones/${zoneId}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        {
+          method: 'PUT',
+          headers: {
+            'Authorization': `Bearer ${apiToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            rules: [
+              {
+                action: 'block',
+                description: MTLS_RULE_DESCRIPTION,
+                expression,
+                enabled: shouldBeEnabled
+              }
+            ]
+          })
+        }
+      );
+
+      if (!putRes.ok) {
+        const errText = await putRes.text();
+        console.error('SecurityRule: Failed to create ruleset:', errText);
+        return { success: false, error: `Failed to create WAF ruleset: ${errText}` };
+      }
+
+      const putData = await putRes.json() as any;
+      rulesetId = putData.result?.id || '';
+      const newRule = (putData.result?.rules || []).find(
+        (r: any) => r.description && r.description.includes('[mTLS Manager]')
+      );
+      ruleId = newRule?.id || '';
+      rulesetCreated = true;
+      console.log(`SecurityRule: Created ruleset ${rulesetId} with rule ${ruleId}.`);
     } else {
       const errText = await entrypointRes.text();
       console.error('SecurityRule: Failed to get phase entrypoint:', errText);
@@ -536,7 +572,7 @@ async function syncMtlsSecurityRule(
         .onConflictDoUpdate({ target: appMetadata.key, set: { value: ruleId } }).run();
     }
 
-    return { success: true, created: !ruleId, ruleId };
+    return { success: true, created: rulesetCreated || !ruleId, ruleId };
   } catch (e: any) {
     console.error('SecurityRule: Unexpected error during sync:', e);
     return { success: false, error: `Unexpected error: ${e.message || e}` };
