@@ -26,12 +26,15 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 
-const DB = process.env.D1_DATABASE_NAME || 'mtls-db';
+const DEFAULT_DB = 'mtls-db';
+const DB = process.env.D1_DATABASE_NAME || DEFAULT_DB;
 const PRODUCTION_BRANCH = process.env.PRODUCTION_BRANCH || 'main';
 const DRY_RUN = process.env.MIGRATE_DRY_RUN === '1';
 
 const token = process.env.D1_MIGRATE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN || '';
 const accountId = process.env.D1_MIGRATE_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+const usesDedicatedCredentials = Boolean(process.env.D1_MIGRATE_API_TOKEN);
+const dbNameOverridden = Boolean(process.env.D1_DATABASE_NAME);
 
 const log = (msg) => console.log(`[migrate] ${msg}`);
 const warn = (msg) => console.warn(`[migrate] ${msg}`);
@@ -50,16 +53,16 @@ const branch = process.env.CF_PAGES_BRANCH || '';
 const isProduction = branch === PRODUCTION_BRANCH;
 const args = ['d1', 'migrations', 'apply', DB, '--remote', ...(isProduction ? [] : ['--preview'])];
 
-log(`branch="${branch || '(unknown)'}" -> ${isProduction ? 'PRODUCTION' : 'PREVIEW'} database "${DB}"`);
-log(
-  `account=${accountId || '(none)'} credentials=${
-    process.env.D1_MIGRATE_API_TOKEN ? 'D1_MIGRATE_*' : 'CLOUDFLARE_*'
-  }`,
-);
+// Log only constants and booleans. Environment-derived values are never printed: the build
+// log is widely readable and static analysis rightly flags env values as potentially secret.
+log(`target: ${isProduction ? 'PRODUCTION' : 'PREVIEW'}`);
+log(`database: ${dbNameOverridden ? 'name taken from D1_DATABASE_NAME' : DEFAULT_DB}`);
+log(`credentials: ${usesDedicatedCredentials ? 'dedicated D1_MIGRATE_*' : 'fallback CLOUDFLARE_*'}`);
+log(`account id configured: ${accountId ? 'yes' : 'no'}`);
 if (isProduction) {
   log('this writes to the PRODUCTION database');
 }
-log(`command: wrangler ${args.join(' ')}`);
+log(`command: wrangler d1 migrations apply <database> --remote${isProduction ? '' : ' --preview'}`);
 
 if (!token || !accountId) {
   warn(
