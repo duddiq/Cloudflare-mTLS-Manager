@@ -18,7 +18,8 @@
     "db:migrate:preview": "wrangler d1 migrations apply mtls-db --remote --preview",
     "db:migrate:auto": "node scripts/migrate.js",
     "db:setup": "npx wrangler d1 migrations apply mtls-db --local",
-    "prebuild": "npm run db:migrate:auto"
+    "prebuild": "npm run db:migrate:auto",
+    "test:access": "npx esbuild scripts/test-access.ts --bundle --platform=node --format=esm --outfile=/tmp/test-access.mjs && node --test /tmp/test-access.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

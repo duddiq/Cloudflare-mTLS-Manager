@@ -5,7 +5,7 @@ import { handle } from 'hono/cloudflare-pages';
 import { HTTPException } from 'hono/http-exception';
 import { drizzle } from 'drizzle-orm/d1';
 import { certificates, users, appMetadata, hostnameAssociations } from '../../src/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { eq, desc, and, isNull, lt } from 'drizzle-orm';
 import forge from 'node-forge';
 import { encryptText } from './utils/crypto';
 import { checkAndSendExpiryNotifications, sendTestNotification } from './utils/notificationService';
@@ -184,16 +184,71 @@ app.use('*', async (c, next) => {
       const hasCredentials = zoneId && apiToken;
 
       if (hasCredentials) {
-        const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates`, {
-          headers: {
-            'Authorization': `Bearer ${apiToken}`
+        // Collect every page. Any failure aborts before the database is touched, because a
+        // partial list must never drive the revoke step.
+        const PER_PAGE = 50;
+        const MAX_PAGES = 20;
+        const cfCerts: any[] = [];
+        let listComplete = false;
+        let totalPages = 1;
+        for (let page = 1; page <= totalPages; page++) {
+          const cfResponse = await fetch(
+            `https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates?per_page=${PER_PAGE}&page=${page}`,
+            { headers: { 'Authorization': `Bearer ${apiToken}` } }
+          );
+          if (!cfResponse.ok) {
+            console.error(`Sync: Aborted, Cloudflare API returned status ${cfResponse.status} for page ${page}`);
+            break;
           }
-        });
+          let body: any;
+          try {
+            body = await cfResponse.json();
+          } catch {
+            console.error(`Sync: Aborted, malformed response on page ${page}`);
+            break;
+          }
+          const info = body?.result_info;
+          if (!body || !Array.isArray(body.result) || body.success === false
+              || !info || !Number.isInteger(info.total_pages) || info.total_pages < 0
+              || !Number.isInteger(info.total_count) || info.total_count < 0) {
+            console.error(`Sync: Aborted, malformed response on page ${page}`);
+            break;
+          }
+          if (info.total_pages > MAX_PAGES) {
+            console.error(`Sync: Aborted, Cloudflare reports ${info.total_pages} pages (limit ${MAX_PAGES}); not syncing a partial list`);
+            break;
+          }
+          totalPages = info.total_pages;
+          cfCerts.push(...body.result);
+          if (page >= totalPages) {
+            if (cfCerts.length !== info.total_count) {
+              console.error(`Sync: Aborted, collected ${cfCerts.length} certificates but Cloudflare reports ${info.total_count}`);
+              break;
+            }
+            listComplete = true;
+          }
+        }
 
-        if (cfResponse.ok) {
-          const cfData = await cfResponse.json() as { result: any[] };
-          const cfCerts = cfData.result || [];
+        if (listComplete) {
           const cfCertIds = new Set<string>();
+
+          // Drop abandoned reservations: pending, never finalised, older than 15 minutes.
+          const cutoff = new Date(now - 15 * 60 * 1000).toISOString();
+          const stale = await db.select({ id: certificates.id }).from(certificates).where(and(
+            eq(certificates.status, 'pending'),
+            isNull(certificates.cfCertificateId),
+            lt(certificates.createdAt, cutoff)
+          )).all();
+          for (const row of stale) {
+            await db.delete(certificates).where(and(
+              eq(certificates.id, row.id),
+              eq(certificates.status, 'pending'),
+              isNull(certificates.cfCertificateId)
+            )).run();
+            console.log(`Sync: Deleted abandoned pending reservation ${row.id}`);
+          }
+
+          let loggedPendingSkip = false;
 
           for (const cfCert of cfCerts) {
             cfCertIds.add(cfCert.id);
@@ -215,6 +270,20 @@ app.use('*', async (c, next) => {
 
             if (!existing) {
               const commonName = cfCert.common_name || '';
+
+              // An in-flight POST /certs reservation owns this certificate; do not duplicate it.
+              const owner = await db.select({ id: certificates.id }).from(certificates).where(and(
+                eq(certificates.status, 'pending'),
+                eq(certificates.commonName, commonName)
+              )).get();
+              if (owner) {
+                if (!loggedPendingSkip) {
+                  console.log('Sync: Skipping import of certificate(s) owned by a pending reservation');
+                  loggedPendingSkip = true;
+                }
+                continue;
+              }
+
               const isEmail = commonName.includes('@');
               const issuedTo = isEmail ? commonName : 'imported-cloudflare-cert';
 
@@ -241,7 +310,7 @@ app.use('*', async (c, next) => {
               // Update status to active since it exists on Cloudflare
               await db.update(certificates).set({
                 status: cfCert.status,
-                fingerprintSha256: cfCert.fingerprint,
+                fingerprintSha256: cfCert.fingerprint_sha256,
                 serialNumber: serialNumber || existing.serialNumber
               }).where(eq(certificates.id, existing.id)).run();
             }
@@ -266,8 +335,6 @@ app.use('*', async (c, next) => {
             set: { value: new Date().toISOString() }
           }).run();
           console.log('Sync: Cloudflare sync completed successfully.');
-        } else {
-          console.error('Sync: Cloudflare API returned error status', cfResponse.status);
         }
       } else {
         console.log('Sync: Skip, Cloudflare credentials not set.');
