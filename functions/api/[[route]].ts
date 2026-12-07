@@ -9,7 +9,8 @@ import { eq, desc } from 'drizzle-orm';
 import forge from 'node-forge';
 import { encryptText } from './utils/crypto';
 import { checkAndSendExpiryNotifications, sendTestNotification } from './utils/notificationService';
-import { isServiceKey, isFlagEnabled, validateTeamDomain, SERVICE_FLAG_KEY } from './utils/accessPolicy';
+import { isServiceKey, isFlagEnabled, validateTeamDomain, serviceUserKey, CLIENT_ID_CLAIM, SERVICE_FLAG_KEY } from './utils/accessPolicy';
+import { verifyAccessJwt } from './utils/access';
 
 type Env = {
   DB: D1Database;
@@ -25,7 +26,7 @@ type Env = {
   ACCESS_AUD?: string;
 };
 
-const app = new Hono<{ Bindings: Env; Variables: { userEmail: string } }>().basePath('/api');
+const app = new Hono<{ Bindings: Env; Variables: { userEmail: string; identity: { kind: 'human' } | { kind: 'service'; id: string } } }>().basePath('/api');
 
 function newErrorId(): string {
   return crypto.randomUUID().slice(0, 8);
@@ -69,12 +70,62 @@ app.onError((err, c) => {
 app.use('*', async (c, next) => {
   const isProduction = c.env.ENVIRONMENT === 'production';
   const headerEmail = c.req.header('cf-access-authenticated-user-email');
+  const assertion = headerEmail ? undefined : c.req.header('cf-access-jwt-assertion');
 
-  if (isProduction && !headerEmail) {
-    return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+  // A human email never carries the service prefix; keep the two namespaces apart.
+  if (headerEmail && headerEmail.startsWith('service:')) {
+    return c.json({ error: 'Unauthorized: Invalid Cloudflare Access header' }, 401);
   }
 
-  const email = headerEmail || c.env.MOCK_USER_EMAIL || '';
+  let email: string;
+  if (headerEmail || !assertion) {
+    // Human path (unchanged): Access header, or the non-production mock fallback.
+    if (isProduction && !headerEmail) {
+      return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+    }
+    email = headerEmail || c.env.MOCK_USER_EMAIL || '';
+    c.set('identity', { kind: 'human' });
+  } else {
+    // Service path: Access service token, verified from the JWT assertion.
+    const teamDomain = validateTeamDomain(c.env.ACCESS_TEAM_DOMAIN);
+    const audience = c.env.ACCESS_AUD;
+    if (CLIENT_ID_CLAIM === null || !teamDomain || !audience) {
+      console.error(`[${newErrorId()}] service auth not configured`);
+      return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+    }
+
+    const result = await verifyAccessJwt(assertion, { teamDomain, audience });
+    if ('error' in result) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service token rejected (${result.error}): ${result.reason}`);
+      if (result.error === 'unavailable') {
+        c.header('Retry-After', '30');
+        return c.json({ error: 'Service unavailable: cannot verify Access token', status: 503, errorId }, 503);
+      }
+      return c.json({ error: 'Unauthorized: Invalid Access token', status: 401, errorId }, 401);
+    }
+
+    // Flag is read after verification (a forged token learns nothing) and never cached.
+    let flag: string | undefined;
+    try {
+      const row = await drizzle(c.env.DB).select().from(appMetadata).where(eq(appMetadata.key, SERVICE_FLAG_KEY)).get();
+      flag = row?.value;
+    } catch (e) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service flag read failed`, e);
+      c.header('Retry-After', '30');
+      return c.json({ error: 'Service unavailable: cannot determine service account status', status: 503, errorId }, 503);
+    }
+    if (!isFlagEnabled(flag)) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service accounts disabled; rejected id=${result.clientId}`);
+      return c.json({ error: 'Forbidden: service accounts are disabled', status: 403, errorId }, 403);
+    }
+
+    email = serviceUserKey(result.clientId);
+    c.set('identity', { kind: 'service', id: result.clientId });
+    console.log(`audit: service id=${result.clientId} ${c.req.method} ${c.req.path}`);
+  }
   c.set('userEmail', email);
 
   const db = drizzle(c.env.DB);
