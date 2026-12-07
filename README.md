@@ -333,4 +333,5 @@ dig +short HTTPS test.example.com      # alpn="h3,h2" means HTTP/3 is offered
 
 ## 📝 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+Released under the MIT License. The repository does not carry a `LICENSE` file yet — add one with your
+preferred copyright line before distributing it.
