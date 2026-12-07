@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { X, Lock, FileKey2 } from 'lucide-react';
+import { X, Lock, FileKey2, Share2, Download } from 'lucide-react';
 import forge from 'node-forge';
 import { readJson } from '../lib/http';
 
@@ -25,6 +25,29 @@ function downloadFile(binaryData: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+/** P12 bytes as a File, so the share sheet can carry it. */
+function p12File(binaryData: string, filename: string): File {
+  const bytes = new Uint8Array(binaryData.length);
+  for (let i = 0; i < binaryData.length; i++) {
+    bytes[i] = binaryData.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: 'application/x-pkcs12' });
+}
+
+/** iPadOS reports itself as a Mac, so the touch-point check is required. */
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  return /Macintosh/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1;
+}
+
+function canShareFile(file: File): boolean {
+  return typeof navigator !== 'undefined'
+    && typeof navigator.canShare === 'function'
+    && navigator.canShare({ files: [file] });
+}
+
 interface CreateModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -40,13 +63,38 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('');
+  const [pendingP12, setPendingP12] = useState<{ data: string; filename: string } | null>(null);
 
   const handleClose = () => {
     setCommonName('');
     setPassword('');
     setIssuedToEmail('');
     setError(null);
+    setPendingP12(null);
     onClose();
+  };
+
+  const handleShareP12 = async () => {
+    if (!pendingP12) return;
+    const file = p12File(pendingP12.data, pendingP12.filename);
+    if (!canShareFile(file)) {
+      setError('This browser cannot open the share sheet. Use "Install on this device", or create the certificate on a computer and transfer the file.');
+      return;
+    }
+    try {
+      await navigator.share({ files: [file], title: pendingP12.filename });
+    } catch (err: any) {
+      // AbortError means the user dismissed the sheet — not an error, and definitely not a
+      // reason to fall back to a download that iOS would route into the profile installer.
+      if (err?.name !== 'AbortError') {
+        setError(err?.message || 'Sharing failed. Use "Install on this device", or create the certificate on a computer.');
+      }
+    }
+  };
+
+  const handleInstallP12 = () => {
+    if (!pendingP12) return;
+    downloadFile(pendingP12.data, pendingP12.filename);
   };
 
   if (!isOpen) return null;
@@ -134,9 +182,17 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
       const p12Der = forge.asn1.toDer(p12Asn1).getBytes();
       const filename = `${commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.p12`;
 
-      downloadFile(p12Der, filename);
-
       onSuccess();
+
+      if (isIosDevice()) {
+        // iOS hands a .p12 straight to the profile installer, so the file never reaches Files
+        // and an app that needs to pick it (Home Assistant, VPN clients) cannot see it. Keep
+        // the modal open and let the user choose: share sheet (Save to Files) or install.
+        setPendingP12({ data: p12Der, filename });
+        return;
+      }
+
+      downloadFile(p12Der, filename);
       handleClose();
     } catch (err: any) {
       console.error(err);
@@ -160,7 +216,58 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        {pendingP12 && (
+          <div className="p-6 space-y-4">
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 text-sm border border-emerald-200 dark:border-emerald-900/50">
+              Certificate created. Choose how to get{' '}
+              <span className="font-mono break-all">{pendingP12.filename}</span> onto this device.
+            </div>
+
+            {error && (
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-sm border border-red-200 dark:border-red-900/50">
+                {error}
+              </div>
+            )}
+
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              <strong>Save the file</strong> to import it into another app (Home Assistant, a VPN client) — the
+              share sheet stores it in the Files app, where that app can pick it.{' '}
+              <strong>Install</strong> adds it to the iOS keychain for Safari on this device.
+            </p>
+
+            <div className="flex flex-col gap-3 pt-2">
+              <button
+                type="button"
+                onClick={handleShareP12}
+                className="w-full px-4 py-2 text-white font-medium bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors flex justify-center items-center gap-2"
+              >
+                <Share2 className="w-4 h-4" />
+                Save the .p12 file
+              </button>
+              <button
+                type="button"
+                onClick={handleInstallP12}
+                className="w-full px-4 py-2 text-gray-700 dark:text-gray-300 font-medium bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors flex justify-center items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                Install on this device
+              </button>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="w-full px-4 py-2 text-gray-500 dark:text-gray-400 font-medium hover:text-gray-700 dark:hover:text-gray-200 rounded-xl transition-colors"
+              >
+                Done
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Remember the password you set — the other app asks for it when importing the file.
+            </p>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className={`p-6 space-y-4 ${pendingP12 ? 'hidden' : ''}`}>
           {error && (
             <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-sm border border-red-200 dark:border-red-900/50">
               {error}
