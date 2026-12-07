@@ -9,6 +9,7 @@ import { eq, desc } from 'drizzle-orm';
 import forge from 'node-forge';
 import { encryptText } from './utils/crypto';
 import { checkAndSendExpiryNotifications, sendTestNotification } from './utils/notificationService';
+import { isServiceKey, isFlagEnabled, validateTeamDomain, SERVICE_FLAG_KEY } from './utils/accessPolicy';
 
 type Env = {
   DB: D1Database;
@@ -20,6 +21,8 @@ type Env = {
   ENCRYPTION_SECRET?: string;
   CLOUDFLARE_MTLS_RULESET_ID?: string;
   CLOUDFLARE_MTLS_RULE_ID?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
 };
 
 const app = new Hono<{ Bindings: Env; Variables: { userEmail: string } }>().basePath('/api');
@@ -209,6 +212,11 @@ async function isAdmin(c: any, db: any): Promise<boolean> {
   if (!email) return false;
   const user = await db.select().from(users).where(eq(users.email, email)).get();
   return user?.role === 'admin';
+}
+
+// True when the caller is a service (Access service token) identity, keyed `service:<clientId>`.
+function isServiceIdentity(c: any): boolean {
+  return isServiceKey(c.get('userEmail') ?? '');
 }
 
 // mTLS Security Rule description marker used to identify our managed rule
@@ -470,7 +478,8 @@ app.post('/certs', async (c) => {
       certificatePem: '', // NOT NULL column; filled in once Cloudflare answers
       status: 'pending',
       expiresOn: '',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      createdBy: c.get('userEmail')
     }).run();
   } catch (reserveErr) {
     // Nothing exists at Cloudflare yet, so nothing can be orphaned.
@@ -734,6 +743,11 @@ app.put('/users/:targetEmail/role', async (c) => {
   const targetEmail = decodeURIComponent(c.req.param('targetEmail'));
   const loggedInEmail = c.get('userEmail');
   const db = drizzle(c.env.DB);
+
+  // Service identities can never change roles, for any target (including themselves)
+  if (isServiceIdentity(c)) {
+    return c.json({ error: 'Forbidden: service identities cannot change roles' }, 403);
+  }
 
   // Verify admin authorization
   if (!(await isAdmin(c, db))) {
@@ -1199,6 +1213,46 @@ app.post('/settings/security-rule/sync', async (c) => {
 
   const result = await syncMtlsSecurityRule(db, c.env);
   return c.json(result);
+});
+
+app.get('/settings/service-accounts', async (c) => {
+  const db = drizzle(c.env.DB);
+  if (!(await isAdmin(c, db))) {
+    return c.json({ error: 'Unauthorized' }, 403);
+  }
+
+  const row = await db.select().from(appMetadata).where(eq(appMetadata.key, SERVICE_FLAG_KEY)).get();
+  // Only booleans are returned, never the ACCESS_* values themselves.
+  const configured = validateTeamDomain(c.env.ACCESS_TEAM_DOMAIN) !== null
+    && typeof c.env.ACCESS_AUD === 'string' && c.env.ACCESS_AUD.trim() !== '';
+  return c.json({ enabled: isFlagEnabled(row?.value), configured });
+});
+
+app.put('/settings/service-accounts', async (c) => {
+  const db = drizzle(c.env.DB);
+  if (isServiceIdentity(c)) {
+    return c.json({ error: 'Forbidden: service identities cannot change settings' }, 403);
+  }
+  if (!(await isAdmin(c, db))) {
+    return c.json({ error: 'Unauthorized' }, 403);
+  }
+
+  const body = await c.req.json() as { enabled?: unknown };
+  if (typeof body?.enabled !== 'boolean') {
+    return c.json({ error: 'Invalid body: "enabled" must be a boolean' }, 400);
+  }
+
+  const value = body.enabled ? 'true' : 'false';
+  await db.insert(appMetadata).values({
+    key: SERVICE_FLAG_KEY,
+    value
+  }).onConflictDoUpdate({
+    target: appMetadata.key,
+    set: { value }
+  }).run();
+
+  console.log(`audit: service accounts ${body.enabled ? 'enabled' : 'disabled'} by ${c.get('userEmail')}`);
+  return c.json({ success: true, enabled: body.enabled });
 });
 
 export const onRequest = handle(app);
