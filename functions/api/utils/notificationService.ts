@@ -94,7 +94,14 @@ export async function checkAndSendExpiryNotifications(
 
     result.processed = activeCerts.length;
 
+    let skippedNonEmail = 0;
     for (const cert of activeCerts) {
+      // Service identities (`service:<id>`) own certs but are not mailable addresses.
+      if (!cert.issuedTo.includes('@')) {
+        skippedNonEmail++;
+        continue;
+      }
+
       const expiresTime = new Date(cert.expiresOn).getTime();
       const now = Date.now();
       const remainingDays = Math.ceil((expiresTime - now) / (1000 * 60 * 60 * 24));
@@ -157,6 +164,9 @@ export async function checkAndSendExpiryNotifications(
           result.errors.push(err);
         }
       }
+    }
+    if (skippedNonEmail > 0) {
+      console.debug(`Notification Service: skipped ${skippedNonEmail} certificate(s) whose owner is not an email address (service identities).`);
     }
   } catch (err: any) {
     const errMsg = `Notification service runtime error: ${err.message || String(err)}`;
