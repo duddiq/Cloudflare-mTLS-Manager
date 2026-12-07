@@ -355,6 +355,20 @@ async function isAdmin(c: any, db: any): Promise<boolean> {
   return user?.role === 'admin';
 }
 
+/**
+ * Authorization for certificate mutations (revoke / restore): an admin may act on any
+ * certificate, everyone else only on certificates issued to their own identity.
+ *
+ * Consequences worth knowing: imported rows carry `issued_to = 'imported-cloudflare-cert'`,
+ * so only an admin can revoke them, and a service identity keyed `service:<clientId>` owns
+ * exactly the certificates issued to that key — the same rule as for humans, role for role.
+ */
+async function canManageCertificate(c: any, db: any, row: { issuedTo?: string } | undefined): Promise<boolean> {
+  if (await isAdmin(c, db)) return true;
+  const me = c.get('userEmail');
+  return Boolean(me) && Boolean(row) && row?.issuedTo === me;
+}
+
 // True when the caller is a service (Access service token) identity, keyed `service:<clientId>`.
 function isServiceIdentity(c: any): boolean {
   return isServiceKey(c.get('userEmail') ?? '');
@@ -810,6 +824,12 @@ app.delete('/certs/:id', async (c) => {
 
   const db = drizzle(c.env.DB);
   const row = await db.select().from(certificates).where(eq(certificates.id, id)).get();
+
+  if (!(await canManageCertificate(c, db, row))) {
+    console.log(`audit: denied revoke of ${id} by ${c.get('userEmail')}`);
+    return c.json({ error: 'Forbidden: you can only revoke your own certificates', status: 403 }, 403);
+  }
+
   const cfId = cfIdOf(row, id);
   const isMock = !cfId || cfId.startsWith('mock-');
 
@@ -842,6 +862,12 @@ app.post('/certs/:id/restore', async (c) => {
 
   const db = drizzle(c.env.DB);
   const row = await db.select().from(certificates).where(eq(certificates.id, id)).get();
+
+  if (!(await canManageCertificate(c, db, row))) {
+    console.log(`audit: denied restore of ${id} by ${c.get('userEmail')}`);
+    return c.json({ error: 'Forbidden: you can only restore your own certificates', status: 403 }, 403);
+  }
+
   if (row && row.status === 'pending' && !row.cfCertificateId) {
     return c.json({ error: 'This certificate is still pending and has no Cloudflare record to restore.' }, 409);
   }
