@@ -149,7 +149,18 @@ It relies on the variables Pages injects into the build (`CF_PAGES`, `CF_PAGES_B
 | any other branch (preview deployments) | preview database (`--remote --preview`) |
 | no `CF_PAGES` (local `npm run build`) | **skipped** — a local build never touches a remote database |
 
-To use it, set the build command to `npm run build` (the default for this project) and make sure the build environment has `CLOUDFLARE_API_TOKEN` (D1 write) and `CLOUDFLARE_ACCOUNT_ID` available — variables configured under **Settings -> Variables and secrets** are available at build time as well as at runtime. A failing migration fails the build, so a deployment cannot ship ahead of a schema it needs.
+To use it, set the build command to `npm run build` (the default for this project) and make sure the build environment can reach the database: **Settings -> Variables and secrets** are available at build time as well as at runtime.
+
+#### Credentials for the build step
+
+The account that **owns the D1 database** is not necessarily the account the application uses at runtime. A Pages project binds a database from its own account, while the app's own `CLOUDFLARE_API_TOKEN` may point at a different (for example test) account. Use a dedicated pair for migrations:
+
+*   `D1_MIGRATE_API_TOKEN` — token with **D1 write** in the account that owns the database.
+*   `D1_MIGRATE_ACCOUNT_ID` — that account's ID.
+
+If they are absent, the step falls back to `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`, which is correct only when those belong to the database's account. The build log prints which pair it used and which account it targeted. When the credentials cannot reach the database (Cloudflare error `7403` / "not authorized to access this service"), the step prints an explicit hint instead of a bare wrangler stack trace.
+
+A failing migration fails the build, so a deployment cannot ship ahead of a schema it needs; missing credentials, by contrast, only skip the step with a warning.
 
 Escape hatches:
 *   `MIGRATE_ON_BUILD=off` — skip the step entirely (e.g. while debugging a deploy).
