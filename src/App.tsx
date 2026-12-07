@@ -43,6 +43,9 @@ export default function App() {
   // Users management states
   const [usersList, setUsersList] = useState<{ email: string; role: string; createdAt: string }[]>([]);
   const [isUsersLoading, setIsUsersLoading] = useState(false);
+  const [serviceAccounts, setServiceAccounts] = useState<{ enabled: boolean; configured: boolean } | null>(null);
+  const [isServiceAccountsSaving, setIsServiceAccountsSaving] = useState(false);
+  const [serviceAccountsMessage, setServiceAccountsMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Hostname associations states
   const [associations, setAssociations] = useState<{ hostname: string; mtls_certificate_id?: string | null; createdAt: string }[]>([]);
@@ -264,6 +267,48 @@ export default function App() {
     }
   };
 
+  const fetchServiceAccounts = async () => {
+    try {
+      const res = await fetch('/api/settings/service-accounts');
+      const data = await readJson<{ enabled?: boolean; configured?: boolean; error?: string }>(res);
+      if (res.ok && typeof data.enabled === 'boolean') {
+        setServiceAccounts({ enabled: data.enabled, configured: !!data.configured });
+        setServiceAccountsMessage(null);
+      } else {
+        setServiceAccountsMessage({ type: 'error', text: data.error || 'Failed to load service account settings.' });
+      }
+    } catch (err) {
+      console.error(err);
+      setServiceAccountsMessage({ type: 'error', text: 'Network error while loading service account settings.' });
+    }
+  };
+
+  const handleToggleServiceAccounts = async () => {
+    if (!serviceAccounts || isServiceAccountsSaving) return;
+    const next = !serviceAccounts.enabled;
+    setIsServiceAccountsSaving(true);
+    setServiceAccountsMessage(null);
+    try {
+      const res = await fetch('/api/settings/service-accounts', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next })
+      });
+      const data = await readJson<{ success?: boolean; error?: string }>(res);
+      if (res.ok && data.success) {
+        setServiceAccounts({ ...serviceAccounts, enabled: next });
+        setServiceAccountsMessage({ type: 'success', text: next ? 'Service accounts enabled.' : 'Service accounts disabled.' });
+      } else {
+        setServiceAccountsMessage({ type: 'error', text: data.error || 'Failed to update service account settings.' });
+      }
+    } catch (err) {
+      console.error(err);
+      setServiceAccountsMessage({ type: 'error', text: 'Network error while updating service account settings.' });
+    } finally {
+      setIsServiceAccountsSaving(false);
+    }
+  };
+
   const fetchAssociations = async () => {
     try {
       setIsAssocsLoading(true);
@@ -327,6 +372,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'users') {
       fetchUsers();
+      fetchServiceAccounts();
     } else if (activeTab === 'hostnames') {
       fetchAssociations();
       fetchSecurityRuleStatus();
@@ -691,6 +737,44 @@ export default function App() {
         <main className="flex-1 p-4 sm:p-8 overflow-y-auto">
           {activeTab === 'users' ? (
             <div className="space-y-6">
+              {/* Service accounts */}
+              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between p-4 bg-gray-50/50 dark:bg-gray-800/30 rounded-xl border border-gray-200 dark:border-gray-800">
+                  <div>
+                    <label className="text-sm font-bold text-gray-900 dark:text-gray-100 block">
+                      Allow Cloudflare Access service tokens
+                    </label>
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400 font-medium">
+                      Let automation authenticate with a Cloudflare Access service token. Each token appears below as a Service account.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={serviceAccounts?.enabled ?? false}
+                    disabled={!serviceAccounts || isServiceAccountsSaving}
+                    onClick={handleToggleServiceAccounts}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed ${serviceAccounts?.enabled ? 'bg-indigo-600' : 'bg-gray-200 dark:bg-gray-700'
+                      }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${serviceAccounts?.enabled ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                    />
+                  </button>
+                </div>
+                {serviceAccounts?.enabled && !serviceAccounts.configured && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">
+                    Enabled, but the server has no Access configuration. Service tokens will not be accepted until it is set.
+                  </p>
+                )}
+                {serviceAccountsMessage && (
+                  <p className={`text-xs font-medium ${serviceAccountsMessage.type === 'error' ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {serviceAccountsMessage.text}
+                  </p>
+                )}
+              </div>
+
               {/* Toolbar */}
               <div className="flex justify-between items-center">
                 <h3 className="text-sm font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Registered Accounts</h3>
@@ -742,7 +826,9 @@ export default function App() {
                             <td className="px-6 py-4">
                               <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${user.role === 'admin' ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-400' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
                                 }`}>
-                                {user.role === 'admin' ? 'Administrator' : 'User'}
+                                {user.email.startsWith('service:')
+                                  ? (user.role === 'admin' ? 'Service · Administrator' : 'Service')
+                                  : (user.role === 'admin' ? 'Administrator' : 'User')}
                               </span>
                             </td>
                             <td className="px-6 py-4 text-gray-500 dark:text-gray-400">
