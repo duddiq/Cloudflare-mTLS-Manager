@@ -26,6 +26,7 @@
     "date-fns": "^4.4.0",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.12.27",
+    "jose": "^6.3.0",
     "lucide-react": "^0.546.0",
     "node-forge": "^1.4.0",
     "react": "^19.0.1",

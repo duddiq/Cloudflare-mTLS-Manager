@@ -19,6 +19,7 @@ export const certificates = sqliteTable("certificates", {
   serialNumber: text("serial_number"),
   createdAt: text("created_at").notNull(),
   expiryNotificationsSent: text("expiry_notifications_sent"), // list of thresholds already sent
+  createdBy: text("created_by"), // Authenticated user (or service:<id>) who created the cert; NULL for older rows
 });
 
 export const appMetadata = sqliteTable("app_metadata", {

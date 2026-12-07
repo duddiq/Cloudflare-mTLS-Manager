@@ -9,6 +9,8 @@ import { eq, desc } from 'drizzle-orm';
 import forge from 'node-forge';
 import { encryptText } from './utils/crypto';
 import { checkAndSendExpiryNotifications, sendTestNotification } from './utils/notificationService';
+import { isServiceKey, isFlagEnabled, validateTeamDomain, serviceUserKey, CLIENT_ID_CLAIM, SERVICE_FLAG_KEY } from './utils/accessPolicy';
+import { verifyAccessJwt } from './utils/access';
 
 type Env = {
   DB: D1Database;
@@ -20,9 +22,12 @@ type Env = {
   ENCRYPTION_SECRET?: string;
   CLOUDFLARE_MTLS_RULESET_ID?: string;
   CLOUDFLARE_MTLS_RULE_ID?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+  ACCESS_DEBUG_CLAIMS?: string;
 };
 
-const app = new Hono<{ Bindings: Env; Variables: { userEmail: string } }>().basePath('/api');
+const app = new Hono<{ Bindings: Env; Variables: { userEmail: string; identity: { kind: 'human' } | { kind: 'service'; id: string } } }>().basePath('/api');
 
 function newErrorId(): string {
   return crypto.randomUUID().slice(0, 8);
@@ -66,12 +71,84 @@ app.onError((err, c) => {
 app.use('*', async (c, next) => {
   const isProduction = c.env.ENVIRONMENT === 'production';
   const headerEmail = c.req.header('cf-access-authenticated-user-email');
+  const assertion = headerEmail ? undefined : c.req.header('cf-access-jwt-assertion');
 
-  if (isProduction && !headerEmail) {
-    return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+  // A human email never carries the service prefix; keep the two namespaces apart.
+  if (headerEmail && headerEmail.startsWith('service:')) {
+    return c.json({ error: 'Unauthorized: Invalid Cloudflare Access header' }, 401);
   }
 
-  const email = headerEmail || c.env.MOCK_USER_EMAIL || '';
+  let email: string;
+  if (headerEmail || !assertion) {
+    // Human path (unchanged): Access header, or the non-production mock fallback.
+    if (isProduction && !headerEmail) {
+      return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+    }
+    email = headerEmail || c.env.MOCK_USER_EMAIL || '';
+    c.set('identity', { kind: 'human' });
+  } else {
+    // Service path: Access service token, verified from the JWT assertion.
+    const teamDomain = validateTeamDomain(c.env.ACCESS_TEAM_DOMAIN);
+    const audience = c.env.ACCESS_AUD;
+    if (CLIENT_ID_CLAIM === null || !teamDomain || !audience) {
+      // Claim-name observation step (design §9.3, S0): when ACCESS_DEBUG_CLAIMS=1 and the
+      // verifier is otherwise configured, verify the token once and log which claim *names*
+      // are present and which of them look like an Access service-token Client ID. Values
+      // are never logged. Nothing is granted: this branch always ends in the same 401.
+      if (c.env.ACCESS_DEBUG_CLAIMS === '1' && teamDomain && audience) {
+        const probe = await verifyAccessJwt(assertion, { teamDomain, audience, allowMissingClientId: true });
+        if ('error' in probe) {
+          console.error(`[claims] probe failed: ${probe.error} (${probe.reason})`);
+        } else {
+          const names = Object.keys(probe.claims);
+          const clientIdLike = names.filter((name) => {
+            const value = probe.claims[name];
+            return typeof value === 'string' && /^[0-9a-f]{32}\.access$/i.test(value);
+          });
+          const exp = Number(probe.claims.exp);
+          const iat = Number(probe.claims.iat);
+          const lifetime = Number.isFinite(exp) && Number.isFinite(iat) ? exp - iat : 'unknown';
+          console.log(
+            `[claims] names=${names.join(',')} clientIdLike=${clientIdLike.join(',') || 'none'} lifetime=${lifetime}`,
+          );
+        }
+      }
+      console.error(`[${newErrorId()}] service auth not configured`);
+      return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
+    }
+
+    const result = await verifyAccessJwt(assertion, { teamDomain, audience });
+    if ('error' in result) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service token rejected (${result.error}): ${result.reason}`);
+      if (result.error === 'unavailable') {
+        c.header('Retry-After', '30');
+        return c.json({ error: 'Service unavailable: cannot verify Access token', status: 503, errorId }, 503);
+      }
+      return c.json({ error: 'Unauthorized: Invalid Access token', status: 401, errorId }, 401);
+    }
+
+    // Flag is read after verification (a forged token learns nothing) and never cached.
+    let flag: string | undefined;
+    try {
+      const row = await drizzle(c.env.DB).select().from(appMetadata).where(eq(appMetadata.key, SERVICE_FLAG_KEY)).get();
+      flag = row?.value;
+    } catch (e) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service flag read failed`, e);
+      c.header('Retry-After', '30');
+      return c.json({ error: 'Service unavailable: cannot determine service account status', status: 503, errorId }, 503);
+    }
+    if (!isFlagEnabled(flag)) {
+      const errorId = newErrorId();
+      console.error(`[${errorId}] service accounts disabled; rejected id=${result.clientId}`);
+      return c.json({ error: 'Forbidden: service accounts are disabled', status: 403, errorId }, 403);
+    }
+
+    email = serviceUserKey(result.clientId);
+    c.set('identity', { kind: 'service', id: result.clientId });
+    console.log(`audit: service id=${result.clientId} ${c.req.method} ${c.req.path}`);
+  }
   c.set('userEmail', email);
 
   const db = drizzle(c.env.DB);
@@ -209,6 +286,11 @@ async function isAdmin(c: any, db: any): Promise<boolean> {
   if (!email) return false;
   const user = await db.select().from(users).where(eq(users.email, email)).get();
   return user?.role === 'admin';
+}
+
+// True when the caller is a service (Access service token) identity, keyed `service:<clientId>`.
+function isServiceIdentity(c: any): boolean {
+  return isServiceKey(c.get('userEmail') ?? '');
 }
 
 // mTLS Security Rule description marker used to identify our managed rule
@@ -470,7 +552,8 @@ app.post('/certs', async (c) => {
       certificatePem: '', // NOT NULL column; filled in once Cloudflare answers
       status: 'pending',
       expiresOn: '',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      createdBy: c.get('userEmail')
     }).run();
   } catch (reserveErr) {
     // Nothing exists at Cloudflare yet, so nothing can be orphaned.
@@ -734,6 +817,11 @@ app.put('/users/:targetEmail/role', async (c) => {
   const targetEmail = decodeURIComponent(c.req.param('targetEmail'));
   const loggedInEmail = c.get('userEmail');
   const db = drizzle(c.env.DB);
+
+  // Service identities can never change roles, for any target (including themselves)
+  if (isServiceIdentity(c)) {
+    return c.json({ error: 'Forbidden: service identities cannot change roles' }, 403);
+  }
 
   // Verify admin authorization
   if (!(await isAdmin(c, db))) {
@@ -1199,6 +1287,46 @@ app.post('/settings/security-rule/sync', async (c) => {
 
   const result = await syncMtlsSecurityRule(db, c.env);
   return c.json(result);
+});
+
+app.get('/settings/service-accounts', async (c) => {
+  const db = drizzle(c.env.DB);
+  if (!(await isAdmin(c, db))) {
+    return c.json({ error: 'Unauthorized' }, 403);
+  }
+
+  const row = await db.select().from(appMetadata).where(eq(appMetadata.key, SERVICE_FLAG_KEY)).get();
+  // Only booleans are returned, never the ACCESS_* values themselves.
+  const configured = validateTeamDomain(c.env.ACCESS_TEAM_DOMAIN) !== null
+    && typeof c.env.ACCESS_AUD === 'string' && c.env.ACCESS_AUD.trim() !== '';
+  return c.json({ enabled: isFlagEnabled(row?.value), configured });
+});
+
+app.put('/settings/service-accounts', async (c) => {
+  const db = drizzle(c.env.DB);
+  if (isServiceIdentity(c)) {
+    return c.json({ error: 'Forbidden: service identities cannot change settings' }, 403);
+  }
+  if (!(await isAdmin(c, db))) {
+    return c.json({ error: 'Unauthorized' }, 403);
+  }
+
+  const body = await c.req.json() as { enabled?: unknown };
+  if (typeof body?.enabled !== 'boolean') {
+    return c.json({ error: 'Invalid body: "enabled" must be a boolean' }, 400);
+  }
+
+  const value = body.enabled ? 'true' : 'false';
+  await db.insert(appMetadata).values({
+    key: SERVICE_FLAG_KEY,
+    value
+  }).onConflictDoUpdate({
+    target: appMetadata.key,
+    set: { value }
+  }).run();
+
+  console.log(`audit: service accounts ${body.enabled ? 'enabled' : 'disabled'} by ${c.get('userEmail')}`);
+  return c.json({ success: true, enabled: body.enabled });
 });
 
 export const onRequest = handle(app);

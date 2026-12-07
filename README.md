@@ -189,6 +189,38 @@ In production, the application **must** be protected by **Cloudflare Access** (p
 
 ---
 
+## 🤖 Service Accounts (Access service tokens)
+
+Non-browser clients can call the API with a Cloudflare Access **service token**. The feature is off until configured and enabled.
+
+### Configuration
+*   `ACCESS_TEAM_DOMAIN`: your Zero Trust team domain, `<team>.cloudflareaccess.com` (no scheme, no path).
+*   `ACCESS_AUD`: the Application Audience (AUD) tag of the Access application.
+
+Neither is a secret. Set them per environment (Production and Preview) under **Settings** -> **Variables and secrets**; changes need a redeploy. If either is missing, service requests get the usual `401`.
+
+Runtime switch: the `app_metadata` key `service_accounts_enabled`. Absent or anything other than `true` means disabled (`403` for verified service tokens). An admin toggles it in the **Users** tab; no redeploy needed.
+
+### Access policy
+The Access application needs a **Service Auth** (`non_identity`) policy naming the service tokens allowed to connect. An Allow policy does not admit service tokens.
+
+### Deploy runbook
+D1 migrations are **not** applied by a Pages deploy. Run them manually, **before** deploying code that depends on them:
+1.  `npm run db:migrate:remote` (production), and the same `wrangler d1 migrations apply` against the preview database (`--remote`, preview `database_name`/binding).
+2.  Then deploy.
+
+Why the order matters, e.g. for the additive `certificates.created_by` column: old code keeps working after the migration, but new code writing to a missing column fails on every certificate creation.
+
+### Provisioning and deprovisioning
+The first authenticated request from an allow-listed service token creates a `service:<clientId>` row in `users` with role `user`. Demote the row to `user` **before** deprovisioning: removing the token leaves the row and its role behind.
+
+### Rollback (fastest first)
+1.  Remove the Access policy entry / revoke the token (enforced at the edge, no deploy).
+2.  Turn the flag off in the Users tab.
+3.  Revert the deployment.
+
+---
+
 ## 📝 License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
