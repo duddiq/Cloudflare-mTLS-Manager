@@ -2,6 +2,7 @@
 
 import { Hono } from 'hono';
 import { handle } from 'hono/cloudflare-pages';
+import { HTTPException } from 'hono/http-exception';
 import { drizzle } from 'drizzle-orm/d1';
 import { certificates, users, appMetadata, hostnameAssociations } from '../../src/db/schema';
 import { eq, desc } from 'drizzle-orm';
@@ -22,6 +23,45 @@ type Env = {
 };
 
 const app = new Hono<{ Bindings: Env; Variables: { userEmail: string } }>().basePath('/api');
+
+function newErrorId(): string {
+  return crypto.randomUUID().slice(0, 8);
+}
+
+const NO_SUCH_TABLE_HINT = 'Database schema looks missing. Pages does not run D1 migrations on deploy: run `npm run db:migrate:remote` (or `db:migrate:local` for local dev).';
+
+/** Walk the err.cause chain (Drizzle wraps the driver error) looking for "no such table". */
+function hasNoSuchTable(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: any = err;
+  for (let i = 0; cur && i < 10 && !seen.has(cur); i++) {
+    seen.add(cur);
+    const msg = typeof cur === 'string' ? cur : cur.message;
+    if (typeof msg === 'string' && /no such table/i.test(msg)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return c.json({ error: err.message, status: err.status }, err.status);
+  }
+  // A malformed request body (c.req.json() on invalid JSON) is the client's fault.
+  if (err instanceof SyntaxError) {
+    return c.json({ error: 'Invalid JSON in request body', status: 400 }, 400);
+  }
+  // Log full detail (may contain SQL and bound params) server-side only.
+  const errorId = newErrorId();
+  console.error(`[${errorId}] Unhandled error on ${c.req.method} ${c.req.path}:`, err);
+  const body: { error: string; status: 500; errorId: string; hint?: string } = {
+    error: `Internal server error (ref ${errorId})`,
+    status: 500,
+    errorId
+  };
+  if (hasNoSuchTable(err)) body.hint = NO_SUCH_TABLE_HINT;
+  return c.json(body, 500);
+});
 
 app.use('*', async (c, next) => {
   const isProduction = c.env.ENVIRONMENT === 'production';
@@ -81,7 +121,10 @@ app.use('*', async (c, next) => {
           for (const cfCert of cfCerts) {
             cfCertIds.add(cfCert.id);
 
-            const existing = await db.select().from(certificates).where(eq(certificates.id, cfCert.id)).get();
+            // Rows created by this app carry the Cloudflare id in cf_certificate_id;
+            // older and imported rows use it as their primary key.
+            const existing = (await db.select().from(certificates).where(eq(certificates.cfCertificateId, cfCert.id)).get())
+              ?? (await db.select().from(certificates).where(eq(certificates.id, cfCert.id)).get());
 
             let serialNumber = cfCert.serial_number || '';
             if (!serialNumber && cfCert.certificate) {
@@ -123,14 +166,15 @@ app.use('*', async (c, next) => {
                 status: cfCert.status,
                 fingerprintSha256: cfCert.fingerprint,
                 serialNumber: serialNumber || existing.serialNumber
-              }).where(eq(certificates.id, cfCert.id)).run();
+              }).where(eq(certificates.id, existing.id)).run();
             }
           }
 
-          // Mark absent ones as revoked
+          // Mark absent ones as revoked (pending rows have no Cloudflare id yet and are skipped)
           const localCerts = await db.select().from(certificates).all();
           for (const localCert of localCerts) {
-            if (!localCert.id.startsWith('mock-') && !cfCertIds.has(localCert.id) && localCert.status === 'active') {
+            const localCfId = localCert.cfCertificateId ?? localCert.id;
+            if (!localCfId.startsWith('mock-') && !cfCertIds.has(localCfId) && localCert.status === 'active') {
               console.log(`Sync: Certificate ${localCert.id} missing from Cloudflare list. Revoking locally...`);
               await db.update(certificates).set({ status: 'revoked' }).where(eq(certificates.id, localCert.id)).run();
             }
@@ -391,15 +435,11 @@ app.post('/certs', async (c) => {
     return c.json({ error: 'Cloudflare credentials not configured' }, 500);
   }
 
-  let certData: any;
-
-  if (!hasCredentials) {
-    console.log('Cloudflare API credentials not configured. Generating mock certificate...');
-    const mockId = `mock-${Math.random().toString(36).substr(2, 9)}`;
+  const mockCert = () => {
     const expires = new Date();
     expires.setDate(expires.getDate() + validity);
-    certData = {
-      id: mockId,
+    return {
+      id: `mock-${Math.random().toString(36).substr(2, 9)}`,
       common_name: commonName,
       validity_days: validity,
       certificate: `-----BEGIN CERTIFICATE-----\nMOCK_PEM_DATA_FOR_${commonName}\n-----END CERTIFICATE-----`,
@@ -408,6 +448,49 @@ app.post('/certs', async (c) => {
       fingerprint_sha256: 'mock_fingerprint_sha256_placeholder',
       serial_number: Math.floor(100000000 + Math.random() * 900000000).toString()
     };
+  };
+
+  // Step 1: reserve the row BEFORE touching Cloudflare. It is the durable handle:
+  // whatever happens next, the operator can still see this attempt in the app.
+  const rowId = crypto.randomUUID();
+  try {
+    // Ensure the target user exists to satisfy foreign key constraints
+    await db.insert(users).values({
+      email: issuedTo,
+      role: 'user',
+      createdAt: new Date().toISOString()
+    }).onConflictDoNothing().run();
+
+    await db.insert(certificates).values({
+      id: rowId,
+      cfCertificateId: null,
+      issuedTo,
+      commonName,
+      validityDays: validity,
+      certificatePem: '', // NOT NULL column; filled in once Cloudflare answers
+      status: 'pending',
+      expiresOn: '',
+      createdAt: new Date().toISOString()
+    }).run();
+  } catch (reserveErr) {
+    // Nothing exists at Cloudflare yet, so nothing can be orphaned.
+    const errorId = newErrorId();
+    console.error(`[${errorId}] Could not reserve certificate row for ${commonName}; Cloudflare was NOT called`, reserveErr);
+    return c.json({
+      error: 'Certificate could not be created: the database write failed before contacting Cloudflare. Nothing was created. Please retry.',
+      status: 500,
+      errorId,
+      hint: hasNoSuchTable(reserveErr) ? NO_SUCH_TABLE_HINT : undefined
+    }, 500);
+  }
+
+  // Step 2: call Cloudflare.
+  let certData: any;
+  let cfFailure: string | null = null;
+
+  if (!hasCredentials) {
+    console.log('Cloudflare API credentials not configured. Generating mock certificate...');
+    certData = mockCert();
   } else {
     try {
       const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates`, {
@@ -426,22 +509,11 @@ app.post('/certs', async (c) => {
         const errorText = await cfResponse.text();
         if (isProduction) {
           console.error('Cloudflare API call failed in production:', errorText);
-          return c.json({ error: `Cloudflare API error: ${errorText}` }, 500);
+          cfFailure = `Cloudflare API error: ${errorText}`;
+        } else {
+          console.warn('Cloudflare API failed. Falling back to local mock certificate. Details:', errorText);
+          certData = mockCert();
         }
-        console.warn('Cloudflare API failed. Falling back to local mock certificate. Details:', errorText);
-        const mockId = `mock-${Math.random().toString(36).substr(2, 9)}`;
-        const expires = new Date();
-        expires.setDate(expires.getDate() + validity);
-        certData = {
-          id: mockId,
-          common_name: commonName,
-          validity_days: validity,
-          certificate: `-----BEGIN CERTIFICATE-----\nMOCK_PEM_DATA_FOR_${commonName}\n-----END CERTIFICATE-----`,
-          status: 'active',
-          expires_on: expires.toISOString(),
-          fingerprint_sha256: 'mock_fingerprint_sha256_placeholder',
-          serial_number: Math.floor(100000000 + Math.random() * 900000000).toString()
-        };
       } else {
         const cfData = await cfResponse.json() as any;
         certData = cfData.result;
@@ -449,66 +521,115 @@ app.post('/certs', async (c) => {
     } catch (e: any) {
       if (isProduction) {
         console.error('Fetch to Cloudflare API failed with error in production:', e);
-        return c.json({ error: `Cloudflare API request failed: ${e.message || e}` }, 500);
+        cfFailure = `Cloudflare API request failed: ${e.message || e}`;
+      } else {
+        console.error('Fetch to Cloudflare API failed with error. Falling back to mock:', e);
+        certData = mockCert();
       }
-      console.error('Fetch to Cloudflare API failed with error. Falling back to mock:', e);
-      const mockId = `mock-${Math.random().toString(36).substr(2, 9)}`;
-      const expires = new Date();
-      expires.setDate(expires.getDate() + validity);
-      certData = {
-        id: mockId,
-        common_name: commonName,
-        validity_days: validity,
-        certificate: `-----BEGIN CERTIFICATE-----\nMOCK_PEM_DATA_FOR_${commonName}\n-----END CERTIFICATE-----`,
-        status: 'active',
-        expires_on: expires.toISOString(),
-        fingerprint_sha256: 'mock_fingerprint_sha256_placeholder',
-        serial_number: Math.floor(100000000 + Math.random() * 900000000).toString()
-      };
     }
   }
 
-  // Ensure the target user exists to satisfy foreign key constraints
-  await db.insert(users).values({
-    email: issuedTo,
-    role: 'user',
-    createdAt: new Date().toISOString()
-  }).onConflictDoNothing().run();
+  // Step 4: Cloudflare failed. Nothing was created there. The pending row is
+  // deleted (not kept as "failed"): it carries no certificate and no Cloudflare
+  // id, so keeping it would only be noise the operator cannot act on.
+  if (cfFailure || !certData) {
+    try {
+      await db.delete(certificates).where(eq(certificates.id, rowId)).run();
+    } catch (cleanupErr) {
+      console.error(`Could not remove pending row ${rowId} after Cloudflare failure (it stays visible as 'pending')`, cleanupErr);
+    }
+    return c.json({ error: cfFailure || 'Cloudflare returned no certificate', status: 500 }, 500);
+  }
 
-  await db.insert(certificates).values({
-    id: certData.id,
-    issuedTo,
-    commonName: certData.common_name,
-    validityDays: certData.validity_days,
-    certificatePem: certData.certificate,
-    status: certData.status,
-    expiresOn: certData.expires_on,
-    fingerprintSha256: certData.fingerprint_sha256,
-    serialNumber: certData.serial_number,
-    createdAt: new Date().toISOString()
-  }).run();
+  // Step 3: record the result on the reserved row.
+  try {
+    await db.update(certificates).set({
+      cfCertificateId: certData.id,
+      certificatePem: certData.certificate,
+      expiresOn: certData.expires_on,
+      fingerprintSha256: certData.fingerprint_sha256,
+      serialNumber: certData.serial_number,
+      status: 'active'
+    }).where(eq(certificates.id, rowId)).run();
+  } catch (dbErr) {
+    // Step 5: the certificate exists at Cloudflare but the row could not be
+    // finalised. Revoke it and make sure the operator keeps a handle on it.
+    // Cloudflare never hard-deletes a client certificate: DELETE revokes, and
+    // the revoked record stays at Cloudflare.
+    const errorId = newErrorId();
+    const cfId = String(certData.id);
+    const isMockCert = cfId.startsWith('mock-');
+    let revoked = isMockCert; // mock certs exist nowhere else
+    if (!isMockCert && hasCredentials) {
+      try {
+        const delRes = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${apiToken}` }
+        });
+        const body = await delRes.text().catch(() => '');
+        // 1407 "Certificate is already deleted." means it is already revoked.
+        revoked = delRes.ok || body.includes('1407');
+        if (!revoked) {
+          console.error(`[${errorId}] Revoking Cloudflare certificate ${cfId} FAILED: HTTP ${delRes.status}`, body);
+        }
+      } catch (revokeErr) {
+        console.error(`[${errorId}] Revoking Cloudflare certificate ${cfId} FAILED:`, revokeErr);
+      }
+    }
+    // Best effort: keep the Cloudflare id and the true status on the row.
+    try {
+      await db.update(certificates).set({
+        cfCertificateId: cfId,
+        status: revoked ? 'revoked' : 'pending'
+      }).where(eq(certificates.id, rowId)).run();
+    } catch (rowErr) {
+      console.error(`[${errorId}] Could not update row ${rowId} after finalize failure`, rowErr);
+    }
+    console.error(`[${errorId}] Finalizing row ${rowId} failed after creating certificate ${cfId} (${certData.common_name}); revoked=${revoked}`, dbErr);
+    return c.json({
+      error: revoked
+        ? `The certificate was created but could not be saved, so it was revoked at Cloudflare (Cloudflare id ${cfId}). Cloudflare keeps revoked certificates and they cannot be removed; find it in the Cloudflare dashboard by that id. Please retry with a new request.`
+        : `The certificate was created at Cloudflare (Cloudflare id ${cfId}) but could not be saved, and revoking it FAILED. Revoke it manually in Cloudflare using that id.`,
+      status: 500,
+      errorId,
+      hint: hasNoSuchTable(dbErr) ? NO_SUCH_TABLE_HINT : undefined,
+      revoked,
+      certificate: { id: rowId, cfCertificateId: cfId, commonName: certData.common_name }
+    }, 500);
+  }
 
   return c.json({
     success: true,
     certificate: {
-      id: certData.id,
+      id: rowId,
+      cfCertificateId: certData.id,
       commonName: certData.common_name,
       certificatePem: certData.certificate,
-      isMock: !hasCredentials || certData.id.startsWith('mock-')
+      isMock: !hasCredentials || String(certData.id).startsWith('mock-')
     }
   });
 });
+
+/** The id Cloudflare knows a row by, or null if it has none (pending reservation). */
+function cfIdOf(row: { id: string; cfCertificateId: string | null; status: string } | undefined, fallback: string): string | null {
+  if (!row) return fallback;
+  if (row.cfCertificateId) return row.cfCertificateId;
+  return row.status === 'pending' ? null : row.id;
+}
 
 app.delete('/certs/:id', async (c) => {
   const id = c.req.param('id');
   const zoneId = c.env.CLOUDFLARE_ZONE_ID;
   const apiToken = c.env.CLOUDFLARE_API_TOKEN;
 
-  const isMock = id.startsWith('mock-');
+  const db = drizzle(c.env.DB);
+  const row = await db.select().from(certificates).where(eq(certificates.id, id)).get();
+  const cfId = cfIdOf(row, id);
+  const isMock = !cfId || cfId.startsWith('mock-');
 
   if (!isMock && zoneId && apiToken) {
     try {
-      const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${id}`, {
+      const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${apiToken}`
@@ -523,7 +644,6 @@ app.delete('/certs/:id', async (c) => {
     }
   }
 
-  const db = drizzle(c.env.DB);
   await db.update(certificates).set({ status: 'revoked' }).where(eq(certificates.id, id)).run();
 
   return c.json({ success: true });
@@ -534,11 +654,17 @@ app.post('/certs/:id/restore', async (c) => {
   const zoneId = c.env.CLOUDFLARE_ZONE_ID;
   const apiToken = c.env.CLOUDFLARE_API_TOKEN;
 
-  const isMock = id.startsWith('mock-');
+  const db = drizzle(c.env.DB);
+  const row = await db.select().from(certificates).where(eq(certificates.id, id)).get();
+  if (row && row.status === 'pending' && !row.cfCertificateId) {
+    return c.json({ error: 'This certificate is still pending and has no Cloudflare record to restore.' }, 409);
+  }
+  const cfId = cfIdOf(row, id);
+  const isMock = !cfId || cfId.startsWith('mock-');
 
   if (!isMock && zoneId && apiToken) {
     try {
-      const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${id}`, {
+      const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
         method: 'PATCH',
         headers: {
           'Authorization': `Bearer ${apiToken}`,
@@ -557,7 +683,6 @@ app.post('/certs/:id/restore', async (c) => {
     }
   }
 
-  const db = drizzle(c.env.DB);
   await db.update(certificates).set({ status: 'active' }).where(eq(certificates.id, id)).run();
 
   return c.json({ success: true });

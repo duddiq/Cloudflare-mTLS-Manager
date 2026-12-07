@@ -1,0 +1,1 @@
+ALTER TABLE `certificates` ADD `cf_certificate_id` text;

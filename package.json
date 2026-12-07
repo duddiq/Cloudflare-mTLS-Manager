@@ -13,8 +13,9 @@
     "clean": "node scripts/clean.js",
     "lint": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "npx wrangler d1 migrations apply mtls-db-preview --local",
-    "db:setup": "npx wrangler d1 migrations apply mtls-db-preview --local"
+    "db:migrate:local": "npx wrangler d1 migrations apply mtls-db --local",
+    "db:migrate:remote": "npx wrangler d1 migrations apply mtls-db --remote",
+    "db:setup": "npx wrangler d1 migrations apply mtls-db --local"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

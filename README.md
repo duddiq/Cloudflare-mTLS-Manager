@@ -129,6 +129,13 @@ This project is optimized for native deployment via **Cloudflare Pages**.
     *   **D1 database**: Select your production D1 database.
 3.  Redeploy the application.
 
+### Step 2b: Apply D1 migrations (required, not automatic)
+**Cloudflare Pages does not run D1 migrations on deploy.** A fresh or upgraded database has no schema until you apply the migrations yourself, and the API will fail with `no such table` errors until you do:
+```bash
+npm run db:migrate:remote
+```
+Re-run this after every deploy that adds a file under `migrations/`. (`db:migrate:local` / `db:setup` only affect the local development database.)
+
 ### Step 3: Configure Environment Variables
 In your Pages project settings, go to **Settings** -> **Variables and secrets**. Define the following variables under **Production**:
 *   `ENVIRONMENT`: `production` (strictly enforces headers authentication and disables mock fallback).

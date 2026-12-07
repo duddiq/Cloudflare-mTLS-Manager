@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { X, Copy, Check, Download, Calendar, Shield, Fingerprint, User, FileText, Hash, Trash2, RefreshCcw, Edit2 } from 'lucide-react';
 import type { Certificate } from '../types';
 import { format } from 'date-fns';
+import { readJson } from '../lib/http';
 
 interface DetailsModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
         certificate.issuedTo = editIssuedTo;
         if (onUpdate) onUpdate();
       } else {
-        const errData = await res.json() as { error?: string };
+        const errData = await readJson<{ error?: string }>(res);
         setEditError(errData.error || 'Failed to save metadata.');
       }
     } catch (err) {
@@ -187,7 +188,7 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
               <div>
                 <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Validity Period</p>
                 <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                  {format(new Date(certificate.createdAt), 'MMM d, yyyy')} - {format(new Date(certificate.expiresOn), 'MMM d, yyyy')}
+                  {format(new Date(certificate.createdAt), 'MMM d, yyyy')} - {certificate.expiresOn ? format(new Date(certificate.expiresOn), 'MMM d, yyyy') : '—'}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">({certificate.validityDays} days total)</p>
               </div>
@@ -210,7 +211,14 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
               <FileText className="w-5 h-5 text-indigo-500 shrink-0" />
               <div className="min-w-0">
                 <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Cloudflare Certificate ID</p>
-                <p className="text-sm font-mono text-gray-900 dark:text-gray-300 break-all select-all">{certificate.id}</p>
+                <p className="text-sm font-mono text-gray-900 dark:text-gray-300 break-all select-all">
+                  {certificate.cfCertificateId ?? (certificate.status === 'pending' ? '— (not issued yet)' : certificate.id)}
+                </p>
+                {certificate.status === 'pending' && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                    Issuance was started but not completed. Cloudflare keeps revoked certificates and they cannot be removed.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -275,7 +283,9 @@ export function CertificateDetailsModal({ isOpen, onClose, certificate, onRevoke
             </>
           ) : (
             <>
-              {certificate.status === 'active' ? (
+              {certificate.status === 'pending' ? (
+                <span />
+              ) : certificate.status === 'active' ? (
                 onRevoke && (
                   <button
                     type="button"

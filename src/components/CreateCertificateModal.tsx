@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { X, Lock, FileKey2 } from 'lucide-react';
 import forge from 'node-forge';
+import { readJson } from '../lib/http';
 
 function downloadFile(binaryData: string, filename: string) {
   const buffer = new ArrayBuffer(binaryData.length);
@@ -86,10 +87,21 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json() as any;
+      const data = await readJson<any>(res);
 
-      if (!res.ok || !data.certificate) {
-        throw new Error(data.error || 'Failed to create certificate');
+      if (!res.ok || !data.certificate?.certificatePem) {
+        let message = data.error || 'Failed to create certificate';
+        // The server may have created the certificate at Cloudflare before failing:
+        // always show its id so the operator can find it in the Cloudflare dashboard.
+        // Cloudflare never deletes client certificates; "revoked" is the best outcome.
+        if (data.certificate?.cfCertificateId) {
+          message += ` [Cloudflare certificate id: ${data.certificate.cfCertificateId}, CN: ${data.certificate.commonName}, ` +
+            (data.revoked
+              ? 'the certificate was revoked at Cloudflare; the revoked record remains there and cannot be removed]'
+              : 'NOT revoked — it is still valid at Cloudflare and must be revoked manually using this id]');
+        }
+        if (data.errorId) message += ` (ref ${data.errorId})`;
+        throw new Error(message);
       }
 
       setStatusText('Packaging .p12 file locally...');

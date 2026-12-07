@@ -9,6 +9,7 @@ import { CreateCertificateModal } from './components/CreateCertificateModal';
 import { CertificateDetailsModal } from './components/CertificateDetailsModal';
 import type { Certificate } from './types';
 import { format } from 'date-fns';
+import { readJson } from './lib/http';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -90,10 +91,10 @@ export default function App() {
       setConfigErrorMessage('');
       const res = await fetch('/api/settings/email');
       if (res.ok) {
-        const data = await res.json() as typeof emailConfig;
+        const data = await readJson<typeof emailConfig>(res);
         setEmailConfig(data);
       } else {
-        const err = await res.json() as { error?: string };
+        const err = await readJson<{ error?: string }>(res);
         setConfigErrorMessage(err.error || 'Failed to load email configurations.');
       }
     } catch (err) {
@@ -129,7 +130,7 @@ export default function App() {
         setApiKeyInput('');
         fetchEmailConfig();
       } else {
-        const err = await res.json() as { error?: string };
+        const err = await readJson<{ error?: string }>(res);
         setConfigErrorMessage(err.error || 'Failed to save email settings.');
       }
     } catch (err) {
@@ -163,7 +164,7 @@ export default function App() {
       if (res.ok) {
         setConfigSuccessMessage(`Test email sent successfully to ${testRecipient}.`);
       } else {
-        const err = await res.json() as { error?: string };
+        const err = await readJson<{ error?: string }>(res);
         setConfigErrorMessage(err.error || 'Failed to send test email.');
       }
     } catch (err) {
@@ -185,7 +186,7 @@ export default function App() {
       });
 
       if (res.ok) {
-        const data = await res.json() as { processed: number; sent: number; errors: string[] };
+        const data = await readJson<{ processed: number; sent: number; errors: string[] }>(res);
         let msg = `Expiry check run successfully. Processed: ${data.processed}, Sent warnings: ${data.sent}.`;
         if (data.errors.length > 0) {
           msg += ` Errors: ${data.errors.length}. See console for details.`;
@@ -193,7 +194,7 @@ export default function App() {
         }
         setConfigSuccessMessage(msg);
       } else {
-        const err = await res.json() as { error?: string };
+        const err = await readJson<{ error?: string }>(res);
         setConfigErrorMessage(err.error || 'Failed to trigger expiry check.');
       }
     } catch (err) {
@@ -225,7 +226,7 @@ export default function App() {
     try {
       setIsLoading(true);
       const res = await fetch('/api/certs');
-      const data = await res.json() as { certs: Certificate[] };
+      const data = await readJson<{ certs: Certificate[] }>(res);
       if (res.ok) {
         setCerts(data.certs);
       }
@@ -239,7 +240,7 @@ export default function App() {
   const fetchUser = async () => {
     try {
       const res = await fetch('/api/me');
-      const data = await res.json() as { user: { email: string; role: string } };
+      const data = await readJson<{ user: { email: string; role: string } }>(res);
       if (res.ok) {
         setCurrentUser(data.user);
       }
@@ -252,7 +253,7 @@ export default function App() {
     try {
       setIsUsersLoading(true);
       const res = await fetch('/api/users');
-      const data = await res.json() as { users: any[] };
+      const data = await readJson<{ users: any[] }>(res);
       if (res.ok) {
         setUsersList(data.users);
       }
@@ -267,7 +268,7 @@ export default function App() {
     try {
       setIsAssocsLoading(true);
       const res = await fetch('/api/hostname-associations');
-      const data = await res.json() as { associations: any[] };
+      const data = await readJson<{ associations: any[] }>(res);
       if (res.ok) {
         setAssociations(data.associations);
       }
@@ -283,7 +284,7 @@ export default function App() {
       setIsRuleStatusLoading(true);
       const res = await fetch('/api/settings/security-rule');
       if (res.ok) {
-        const data = await res.json() as typeof securityRuleStatus;
+        const data = await readJson<typeof securityRuleStatus>(res);
         setSecurityRuleStatus(data);
       }
     } catch (err) {
@@ -298,7 +299,7 @@ export default function App() {
     setRuleSyncMessage(null);
     try {
       const res = await fetch('/api/settings/security-rule/sync', { method: 'POST' });
-      const data = await res.json() as { success: boolean; error?: string; created?: boolean };
+      const data = await readJson<{ success: boolean; error?: string; created?: boolean }>(res);
       if (data.success) {
         setRuleSyncMessage({
           type: 'success',
@@ -383,7 +384,7 @@ export default function App() {
         fetchUsers();
         fetchCerts();
       } else {
-        const errData = await res.json() as { error?: string };
+        const errData = await readJson<{ error?: string }>(res);
         alert(errData.error || 'Failed to update user role.');
         fetchUsers();
       }
@@ -410,7 +411,7 @@ export default function App() {
         body: JSON.stringify({ hostname: newHostname.trim() })
       });
       if (res.ok) {
-        const data = await res.json() as { success: boolean; ruleSync?: { success: boolean; error?: string; created?: boolean } };
+        const data = await readJson<{ success: boolean; ruleSync?: { success: boolean; error?: string; created?: boolean } }>(res);
         setNewHostname('');
         fetchAssociations();
 
@@ -428,7 +429,7 @@ export default function App() {
           setAssocSuccessMessage('Hostname added successfully.');
         }
       } else {
-        const errData = await res.json() as { error?: string };
+        const errData = await readJson<{ error?: string }>(res);
         setAssocError(errData.error || 'Failed to add hostname association.');
       }
     } catch (err) {
@@ -452,7 +453,7 @@ export default function App() {
         method: 'DELETE'
       });
       if (res.ok) {
-        const data = await res.json() as { success: boolean; ruleSync?: { success: boolean; error?: string } };
+        const data = await readJson<{ success: boolean; ruleSync?: { success: boolean; error?: string } }>(res);
         fetchAssociations();
 
         // Show rule sync feedback
@@ -465,7 +466,7 @@ export default function App() {
           setAssocSuccessMessage('Hostname removed successfully.');
         }
       } else {
-        const errData = await res.json() as { error?: string };
+        const errData = await readJson<{ error?: string }>(res);
         alert(errData.error || 'Failed to remove hostname association.');
       }
     } catch (err) {
@@ -1306,15 +1307,16 @@ export default function App() {
                           >
                             <td className="px-6 py-4">
                               <div className="flex items-center gap-3">
-                                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${cert.status === 'active' ? 'bg-green-100 dark:bg-green-950/40' : 'bg-red-100 dark:bg-red-950/40'}`}>
-                                  <Key className={`w-4 h-4 ${cert.status === 'active' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`} />
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${cert.status === 'active' ? 'bg-green-100 dark:bg-green-950/40' : cert.status === 'pending' ? 'bg-amber-100 dark:bg-amber-950/40' : 'bg-red-100 dark:bg-red-950/40'}`}>
+                                  <Key className={`w-4 h-4 ${cert.status === 'active' ? 'text-green-600 dark:text-green-400' : cert.status === 'pending' ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'}`} />
                                 </div>
                                 <span className="font-medium text-gray-900 dark:text-gray-100">{cert.commonName}</span>
                               </div>
                             </td>
                             <td className="px-6 py-4">
-                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${cert.status === 'active' ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-400' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400'
-                                }`}>
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${cert.status === 'active' ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-400' : cert.status === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-400' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400'
+                                }`}
+                                title={cert.status === 'pending' ? 'Issuance started but not completed. If this stays pending, the request was interrupted; check Cloudflare using the certificate details.' : undefined}>
                                 {cert.status.charAt(0).toUpperCase() + cert.status.slice(1)}
                               </span>
                             </td>
@@ -1322,7 +1324,7 @@ export default function App() {
                               {cert.issuedTo}
                             </td>
                             <td className="px-6 py-4 text-gray-600 dark:text-gray-400">
-                              {format(new Date(cert.expiresOn), 'MMM d, yyyy')}
+                              {cert.expiresOn ? format(new Date(cert.expiresOn), 'MMM d, yyyy') : '—'}
                             </td>
                             <td className="px-6 py-4">
                               <span className="font-mono text-xs text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded">
@@ -1330,7 +1332,9 @@ export default function App() {
                               </span>
                             </td>
                             <td className="px-6 py-4 text-right">
-                              {cert.status === 'active' ? (
+                              {cert.status === 'pending' ? (
+                                <span className="text-xs text-amber-600 dark:text-amber-400">Pending</span>
+                              ) : cert.status === 'active' ? (
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
