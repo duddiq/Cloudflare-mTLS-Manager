@@ -171,6 +171,24 @@ describe('verifyAccessJwt', () => {
     assert.ok(!('error' in r));
   });
 
+  test('allowMissingClientId returns the claims instead of failing', async () => {
+    // Used by the one-off claim-name observation step (S0) while CLIENT_ID_CLAIM is unset.
+    const token = await sign(key, basePayload());
+    const strict = await verifyAccessJwt(token, { teamDomain: TEAM, audience: AUD, clientIdClaim: null });
+    expectInvalid(strict);
+
+    const probe = await verifyAccessJwt(token, {
+      teamDomain: TEAM,
+      audience: AUD,
+      clientIdClaim: null,
+      allowMissingClientId: true,
+    });
+    assert.ok(!('error' in probe));
+    assert.equal(probe.clientId, null);
+    assert.ok('claims' in probe);
+    assert.equal(probe.claims[CLAIM], 'client-abc.access');
+  });
+
   test('wrong aud (string and array)', async () => {
     expectInvalid(await verifyAccessJwt(await sign(key, basePayload({ aud: 'nope' })), opts));
     expectInvalid(await verifyAccessJwt(await sign(key, basePayload({ aud: ['nope', 'nope2'] })), opts));

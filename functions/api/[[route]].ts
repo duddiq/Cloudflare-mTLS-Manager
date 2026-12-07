@@ -24,6 +24,7 @@ type Env = {
   CLOUDFLARE_MTLS_RULE_ID?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  ACCESS_DEBUG_CLAIMS?: string;
 };
 
 const app = new Hono<{ Bindings: Env; Variables: { userEmail: string; identity: { kind: 'human' } | { kind: 'service'; id: string } } }>().basePath('/api');
@@ -90,6 +91,28 @@ app.use('*', async (c, next) => {
     const teamDomain = validateTeamDomain(c.env.ACCESS_TEAM_DOMAIN);
     const audience = c.env.ACCESS_AUD;
     if (CLIENT_ID_CLAIM === null || !teamDomain || !audience) {
+      // Claim-name observation step (design §9.3, S0): when ACCESS_DEBUG_CLAIMS=1 and the
+      // verifier is otherwise configured, verify the token once and log which claim *names*
+      // are present and which of them look like an Access service-token Client ID. Values
+      // are never logged. Nothing is granted: this branch always ends in the same 401.
+      if (c.env.ACCESS_DEBUG_CLAIMS === '1' && teamDomain && audience) {
+        const probe = await verifyAccessJwt(assertion, { teamDomain, audience, allowMissingClientId: true });
+        if ('error' in probe) {
+          console.error(`[claims] probe failed: ${probe.error} (${probe.reason})`);
+        } else {
+          const names = Object.keys(probe.claims);
+          const clientIdLike = names.filter((name) => {
+            const value = probe.claims[name];
+            return typeof value === 'string' && /^[0-9a-f]{32}\.access$/i.test(value);
+          });
+          const exp = Number(probe.claims.exp);
+          const iat = Number(probe.claims.iat);
+          const lifetime = Number.isFinite(exp) && Number.isFinite(iat) ? exp - iat : 'unknown';
+          console.log(
+            `[claims] names=${names.join(',')} clientIdLike=${clientIdLike.join(',') || 'none'} lifetime=${lifetime}`,
+          );
+        }
+      }
       console.error(`[${newErrorId()}] service auth not configured`);
       return c.json({ error: 'Unauthorized: Missing Cloudflare Access headers' }, 401);
     }

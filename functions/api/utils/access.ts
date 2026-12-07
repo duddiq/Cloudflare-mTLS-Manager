@@ -8,6 +8,7 @@ export type JsonWebKeySet = { keys: JWK[] };
 
 export type VerifyResult =
   | { clientId: string; claims: Record<string, unknown> }
+  | { clientId: null; claims: Record<string, unknown> }
   | { error: 'invalid' | 'unavailable'; reason: string };
 
 const TTL_MS = 10 * 60 * 1000;
@@ -126,7 +127,7 @@ function reasonOf(err: unknown): string {
 
 export async function verifyAccessJwt(
   token: string,
-  opts: { teamDomain: string; audience: string; clientIdClaim?: string | null },
+  opts: { teamDomain: string; audience: string; clientIdClaim?: string | null; allowMissingClientId?: boolean },
 ): Promise<VerifyResult> {
   const domain = validateTeamDomain(opts.teamDomain);
   if (!domain || !opts.audience) return { error: 'invalid', reason: 'verifier not configured' };
@@ -162,6 +163,11 @@ export async function verifyAccessJwt(
 
   const claimName = opts.clientIdClaim === undefined ? CLIENT_ID_CLAIM : opts.clientIdClaim;
   const clientId = claimName ? identityFromClaims(claims, claimName) : null;
-  if (!clientId) return { error: 'invalid', reason: 'client id claim missing or not configured' };
+  if (!clientId) {
+    // Used by the one-off claim-name observation step: verification succeeded, only the
+    // claim name is still unknown, so hand the claims back instead of discarding them.
+    if (opts.allowMissingClientId) return { clientId: null, claims };
+    return { error: 'invalid', reason: 'client id claim missing or not configured' };
+  }
   return { clientId, claims };
 }
