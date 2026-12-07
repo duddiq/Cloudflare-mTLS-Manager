@@ -63,7 +63,7 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('');
-  const [pendingP12, setPendingP12] = useState<{ data: string; filename: string } | null>(null);
+  const [pendingP12, setPendingP12] = useState<{ data: string; filename: string; shareable: boolean } | null>(null);
 
   const handleClose = () => {
     setCommonName('');
@@ -187,11 +187,12 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
 
       onSuccess();
 
-      if (isIosDevice()) {
-        // iOS hands a .p12 straight to the profile installer, so the file never reaches Files
-        // and an app that needs to pick it (Home Assistant, VPN clients) cannot see it. Keep
-        // the modal open and let the user choose: share sheet (Save to Files) or install.
-        setPendingP12({ data: p12Der, filename });
+      // Offer the choice wherever it means something: on iOS because a download goes to the
+      // profile installer instead of Files, and on any platform whose browser can put the file
+      // into the share sheet (Android, Chrome/Edge) so it can be handed to another app.
+      const shareable = canShareFile(p12File(p12Der, filename));
+      if (isIosDevice() || shareable) {
+        setPendingP12({ data: p12Der, filename, shareable });
         return;
       }
 
@@ -234,26 +235,36 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
 
             <p className="text-sm text-gray-600 dark:text-gray-400">
               <strong>Save the file</strong> to import it into another app (Home Assistant, a VPN client) — the
-              share sheet stores it in the Files app, where that app can pick it.{' '}
-              <strong>Install</strong> adds it to the iOS keychain for Safari on this device.
+              share sheet puts it wherever that app can pick it.{' '}
+              {isIosDevice()
+                ? <><strong>Install</strong> adds it to the iOS keychain for Safari on this device.</>
+                : <><strong>Download</strong> saves it to this device.</>}
             </p>
+            {!pendingP12.shareable && (
+              <p className="text-sm text-amber-700 dark:text-amber-400">
+                This browser cannot open the share sheet, so the file can only be downloaded here. If the
+                download opens the profile installer instead of saving the file, open this page in Safari.
+              </p>
+            )}
 
             <div className="flex flex-col gap-3 pt-2">
-              <button
-                type="button"
-                onClick={handleShareP12}
-                className="w-full px-4 py-2 text-white font-medium bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors flex justify-center items-center gap-2"
-              >
-                <Share2 className="w-4 h-4" />
-                Save the .p12 file
-              </button>
+              {pendingP12.shareable && (
+                <button
+                  type="button"
+                  onClick={handleShareP12}
+                  className="w-full px-4 py-2 text-white font-medium bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors flex justify-center items-center gap-2"
+                >
+                  <Share2 className="w-4 h-4" />
+                  Save the .p12 file
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleInstallP12}
                 className="w-full px-4 py-2 text-gray-700 dark:text-gray-300 font-medium bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors flex justify-center items-center gap-2"
               >
                 <Download className="w-4 h-4" />
-                Install on this device
+                {isIosDevice() ? 'Install on this device' : 'Download the file'}
               </button>
               <button
                 type="button"
