@@ -82,7 +82,10 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
       return;
     }
     try {
-      await navigator.share({ files: [file], title: pendingP12.filename });
+      // Share the file only. Passing `title`/`text` alongside `files` makes iOS add a second
+      // item — a text file whose content is that title — so the share sheet would hand over
+      // two files instead of the .p12. The File already carries its own filename.
+      await navigator.share({ files: [file] });
     } catch (err: any) {
       // AbortError means the user dismissed the sheet — not an error, and definitely not a
       // reason to fall back to a download that iOS would route into the profile installer.
