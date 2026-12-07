@@ -129,7 +129,12 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
       const certForge = forge.pki.certificateFromPem(certPem);
 
       const p12Asn1 = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [certForge], password, {
-        algorithm: 'aes256'
+        // 3DES on purpose, do not "modernise" this to aes256/aes128.
+        // Apple's PKCS#12 importer (iOS and macOS, including the "profile downloaded" flow in
+        // Settings) only understands the legacy PKCS#12 PBE schemes; a PBES2/AES container is
+        // rejected with a bogus "incorrect password" error even when the passphrase is right.
+        // forge's own default is AES-128, so the scheme has to be chosen explicitly.
+        algorithm: '3des'
       });
       const p12Der = forge.asn1.toDer(p12Asn1).getBytes();
       const filename = `${commonName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.p12`;
