@@ -22,6 +22,13 @@
       "when": 1796599007799,
       "tag": "0002_mixed_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796649805228,
+      "tag": "0003_optimal_wild_child",
+      "breakpoints": true
     }
   ]
 }
