@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy --env production",
+    "deploy:preview": "wrangler deploy --env=\"\""
   },
   "dependencies": {
     "drizzle-orm": "^0.45.2"

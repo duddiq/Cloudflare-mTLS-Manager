@@ -15,3 +15,6 @@ database_id = "43c77110-644b-4779-8766-b09a1722d0c0"
 binding = "DB"
 database_name = "mtls-db"
 database_id = "9c0878c8-eba5-4e8b-97b2-156824cb9cef"
+
+[env.production.triggers]
+crons = ["0 8 * * *"] # Run daily at 8:00 AM
