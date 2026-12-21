@@ -377,6 +377,18 @@ function isServiceIdentity(c: any): boolean {
 // mTLS Security Rule description marker used to identify our managed rule
 const MTLS_RULE_DESCRIPTION = '[mTLS Manager] Enforce mTLS authentication';
 
+// Finds our managed rule by exact description match (never by substring, so a foreign rule
+// that merely mentions the marker is not adopted). Logs when several exact matches exist.
+function findManagedRule(rules: any[] | undefined): any | undefined {
+  const matches = (rules || []).filter((r: any) => r.description === MTLS_RULE_DESCRIPTION);
+  if (matches.length > 1) {
+    console.warn(
+      `SecurityRule: ${matches.length} rules match the managed description (${matches.map((r: any) => r.id).join(', ')}). Using the first (${matches[0].id}).`
+    );
+  }
+  return matches[0];
+}
+
 /**
  * Syncs the mTLS security rule in the Cloudflare WAF Custom Rules phase.
  * - Discovers the ruleset via phase entrypoint
@@ -462,9 +474,7 @@ async function syncMtlsSecurityRule(
       rulesetId = ruleset.id;
 
       // Search for our rule by description marker
-      const existingRule = (ruleset.rules || []).find(
-        (r: any) => r.description && r.description.includes('[mTLS Manager]')
-      );
+      const existingRule = findManagedRule(ruleset.rules);
 
       if (existingRule) {
         ruleId = existingRule.id;
@@ -523,9 +533,7 @@ async function syncMtlsSecurityRule(
 
         const createData = await createRes.json() as any;
         // The response returns the full ruleset; find our newly created rule
-        const newRule = (createData.result?.rules || []).find(
-          (r: any) => r.description && r.description.includes('[mTLS Manager]')
-        );
+        const newRule = findManagedRule(createData.result?.rules);
         ruleId = newRule?.id || '';
         console.log(`SecurityRule: Created new rule ${ruleId}.`);
       }
@@ -564,9 +572,7 @@ async function syncMtlsSecurityRule(
 
       const putData = await putRes.json() as any;
       rulesetId = putData.result?.id || '';
-      const newRule = (putData.result?.rules || []).find(
-        (r: any) => r.description && r.description.includes('[mTLS Manager]')
-      );
+      const newRule = findManagedRule(putData.result?.rules);
       ruleId = newRule?.id || '';
       rulesetCreated = true;
       console.log(`SecurityRule: Created ruleset ${rulesetId} with rule ${ruleId}.`);
