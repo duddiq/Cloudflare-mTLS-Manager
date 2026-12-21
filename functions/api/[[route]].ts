@@ -833,7 +833,12 @@ app.delete('/certs/:id', async (c) => {
   const cfId = cfIdOf(row, id);
   const isMock = !cfId || cfId.startsWith('mock-');
 
+  if (!isMock && !(zoneId && apiToken) && c.env.ENVIRONMENT === 'production') {
+    return c.json({ error: 'Cloudflare credentials not configured', status: 500 }, 500);
+  }
+
   if (!isMock && zoneId && apiToken) {
+    let upstreamError: string | null = null;
     try {
       const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
         method: 'DELETE',
@@ -841,12 +846,26 @@ app.delete('/certs/:id', async (c) => {
           'Authorization': `Bearer ${apiToken}`
         }
       });
-      if (!cfResponse.ok) {
+      if (cfResponse.status === 404) {
+        // Already gone at the edge: the desired state is reached, so treat it as a success
+        // instead of blocking the operator on a certificate that no longer exists.
+        console.log(`Cloudflare does not know certificate ${cfId} (404); treating revoke as done.`);
+      } else if (!cfResponse.ok) {
         const errText = await cfResponse.text();
-        console.warn('Cloudflare API revoke failed, continuing to database update. Error:', errText);
+        console.warn('Cloudflare API revoke failed. Error:', errText);
+        let message = errText;
+        try {
+          const parsed = JSON.parse(errText) as { errors?: Array<{ message?: string }> };
+          message = parsed.errors?.map((e) => e.message).filter(Boolean).join('; ') || errText;
+        } catch { /* not JSON, use raw text */ }
+        upstreamError = message || `HTTP ${cfResponse.status}`;
       }
     } catch (e) {
       console.error('Failed to revoke certificate via Cloudflare API:', e);
+      upstreamError = e instanceof Error ? e.message : 'Failed to communicate with Cloudflare API';
+    }
+    if (upstreamError !== null) {
+      return c.json({ error: `Cloudflare could not revoke the certificate: ${upstreamError}`, status: 502 }, 502);
     }
   }
 
