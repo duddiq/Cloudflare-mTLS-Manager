@@ -1097,17 +1097,20 @@ app.post('/hostname-associations', async (c) => {
           'Content-Type': 'application/json'
         }
       });
-      let currentHostnames: string[] = [];
+      if (!cfGet.ok) {
+        console.error('Cloudflare hostname association read failed:', cfGet.status);
+        return c.json({ error: `Could not read current hostname associations from Cloudflare (HTTP ${cfGet.status}); no changes were made` }, 502);
+      }
+      const data = await cfGet.json().catch(() => null) as any;
+      if (!data || !data.result || !Array.isArray(data.result.hostnames) || !data.result.hostnames.every((h: unknown) => typeof h === 'string')) {
+        console.error('Cloudflare hostname association read returned an unexpected body');
+        return c.json({ error: 'Cloudflare returned an unexpected response when reading hostname associations; no changes were made' }, 502);
+      }
+      const currentHostnames: string[] = [...data.result.hostnames];
       let activeCertId = mtls_certificate_id;
 
-      if (cfGet.ok) {
-        const data = await cfGet.json() as any;
-        if (data.result && Array.isArray(data.result.hostnames)) {
-          currentHostnames = data.result.hostnames;
-        }
-        if (!activeCertId && data.result && data.result.mtls_certificate_id) {
-          activeCertId = data.result.mtls_certificate_id;
-        }
+      if (!activeCertId && data.result.mtls_certificate_id) {
+        activeCertId = data.result.mtls_certificate_id;
       }
 
       if (!currentHostnames.includes(hostname)) {
@@ -1190,17 +1193,20 @@ app.delete('/hostname-associations/:hostname', async (c) => {
           'Content-Type': 'application/json'
         }
       });
-      let currentHostnames: string[] = [];
+      if (!cfGet.ok) {
+        console.error('Cloudflare hostname association read failed:', cfGet.status);
+        return c.json({ error: `Could not read current hostname associations from Cloudflare (HTTP ${cfGet.status}); no changes were made` }, 502);
+      }
+      const data = await cfGet.json().catch(() => null) as any;
+      if (!data || !data.result || !Array.isArray(data.result.hostnames) || !data.result.hostnames.every((h: unknown) => typeof h === 'string')) {
+        console.error('Cloudflare hostname association read returned an unexpected body');
+        return c.json({ error: 'Cloudflare returned an unexpected response when reading hostname associations; no changes were made' }, 502);
+      }
+      const currentHostnames: string[] = [...data.result.hostnames];
       let activeCertId: string | undefined;
 
-      if (cfGet.ok) {
-        const data = await cfGet.json() as any;
-        if (data.result && Array.isArray(data.result.hostnames)) {
-          currentHostnames = data.result.hostnames;
-        }
-        if (data.result && data.result.mtls_certificate_id) {
-          activeCertId = data.result.mtls_certificate_id;
-        }
+      if (data.result.mtls_certificate_id) {
+        activeCertId = data.result.mtls_certificate_id;
       }
 
       const updatedHostnames = currentHostnames.filter(h => h !== hostname);
