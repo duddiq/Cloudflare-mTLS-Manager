@@ -874,24 +874,32 @@ app.post('/certs/:id/restore', async (c) => {
   const cfId = cfIdOf(row, id);
   const isMock = !cfId || cfId.startsWith('mock-');
 
-  if (!isMock && zoneId && apiToken) {
-    try {
-      const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          reactivate: true
-        })
-      });
-      if (!cfResponse.ok) {
-        const errText = await cfResponse.text();
-        console.warn('Cloudflare API restore failed, continuing to database update. Error:', errText);
+  if (!isMock) {
+    if (!zoneId || !apiToken) {
+      if (c.env.ENVIRONMENT === 'production') {
+        return c.json({ error: 'Server misconfiguration: Cloudflare credentials are missing, cannot restore certificate.' }, 500);
       }
-    } catch (e) {
-      console.error('Failed to restore certificate via Cloudflare API:', e);
+    } else {
+      try {
+        const cfResponse = await fetch(`https://api.cloudflare.com/client/v4/zones/${zoneId}/client_certificates/${cfId}`, {
+          method: 'PATCH',
+          headers: {
+            'Authorization': `Bearer ${apiToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            reactivate: true
+          })
+        });
+        if (!cfResponse.ok) {
+          const errText = await cfResponse.text();
+          console.warn('Cloudflare API restore failed:', cfResponse.status, errText);
+          return c.json({ error: 'Cloudflare refused to restore the certificate.' }, 502);
+        }
+      } catch (e) {
+        console.error('Failed to restore certificate via Cloudflare API:', e);
+        return c.json({ error: 'Could not reach Cloudflare to restore the certificate.' }, 502);
+      }
     }
   }
 
