@@ -243,6 +243,18 @@ export async function sendTestNotification(
 }
 
 /**
+ * Escapes a value for safe interpolation into HTML text content.
+ */
+function escapeHtml(value: unknown): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
  * Returns a styled HTML template for the warning email.
  */
 function getCertificateExpiryEmailTemplate(data: {
@@ -278,7 +290,7 @@ function getCertificateExpiryEmailTemplate(data: {
         </div>
         <div class="header">Your client certificate is expiring soon</div>
         <div class="warning-box">
-          ⚠️ Action required: Your certificate will expire in ${data.remainingDays} days.
+          ⚠️ Action required: Your certificate will expire in ${escapeHtml(data.remainingDays)} days.
         </div>
         <p style="font-size: 14px; color: #4b5563; line-height: 1.5; margin-bottom: 20px;">
           The certificate used to secure your mTLS authentication is approaching its expiration date. Once it expires, you will not be able to authenticate and access secured applications.
@@ -286,15 +298,15 @@ function getCertificateExpiryEmailTemplate(data: {
         <table class="table">
           <tr>
             <th>Common Name</th>
-            <td>${data.commonName}</td>
+            <td>${escapeHtml(data.commonName)}</td>
           </tr>
           <tr>
             <th>Serial Number</th>
-            <td><code style="font-family: monospace; font-size: 13px; color: #4b5563;">${data.serialNumber}</code></td>
+            <td><code style="font-family: monospace; font-size: 13px; color: #4b5563;">${escapeHtml(data.serialNumber)}</code></td>
           </tr>
           <tr>
             <th>Expires On</th>
-            <td>${data.expiresOn}</td>
+            <td>${escapeHtml(data.expiresOn)}</td>
           </tr>
         </table>
         <p style="font-size: 14px; color: #4b5563; line-height: 1.5; margin-bottom: 24px;">
