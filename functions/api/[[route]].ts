@@ -707,25 +707,15 @@ app.post('/certs', async (c) => {
 
       if (!cfResponse.ok) {
         const errorText = await cfResponse.text();
-        if (isProduction) {
-          console.error('Cloudflare API call failed in production:', errorText);
-          cfFailure = `Cloudflare API error: ${errorText}`;
-        } else {
-          console.warn('Cloudflare API failed. Falling back to local mock certificate. Details:', errorText);
-          certData = mockCert();
-        }
+        console.error('Cloudflare API call failed:', errorText);
+        cfFailure = `Cloudflare API error: ${errorText}`;
       } else {
         const cfData = await cfResponse.json() as any;
         certData = cfData.result;
       }
     } catch (e: any) {
-      if (isProduction) {
-        console.error('Fetch to Cloudflare API failed with error in production:', e);
-        cfFailure = `Cloudflare API request failed: ${e.message || e}`;
-      } else {
-        console.error('Fetch to Cloudflare API failed with error. Falling back to mock:', e);
-        certData = mockCert();
-      }
+      console.error('Fetch to Cloudflare API failed with error:', e);
+      cfFailure = `Cloudflare API request failed: ${e.message || e}`;
     }
   }
 
