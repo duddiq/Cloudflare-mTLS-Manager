@@ -614,6 +614,19 @@ app.post('/certs', async (c) => {
     return c.json({ error: 'Missing required fields' }, 400);
   }
 
+  // Validate before anything is reserved. Omitted/empty keeps the 365-day default.
+  let validity = 365;
+  if (validityDays !== undefined && validityDays !== null && validityDays !== '') {
+    const parsed =
+      typeof validityDays === 'number' ? validityDays
+      : typeof validityDays === 'string' && /^\d+$/.test(validityDays.trim()) ? Number(validityDays.trim())
+      : NaN;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+      return c.json({ error: 'validityDays must be an integer between 1 and 3650' }, 400);
+    }
+    validity = parsed;
+  }
+
   const db = drizzle(c.env.DB);
   const user = await db.select().from(users).where(eq(users.email, email)).get();
   const role = user?.role || 'user';
@@ -623,7 +636,6 @@ app.post('/certs', async (c) => {
     issuedTo = bodyIssuedTo;
   }
 
-  const validity = validityDays ? parseInt(validityDays, 10) : 365;
   const zoneId = c.env.CLOUDFLARE_ZONE_ID;
   const apiToken = c.env.CLOUDFLARE_API_TOKEN;
 
