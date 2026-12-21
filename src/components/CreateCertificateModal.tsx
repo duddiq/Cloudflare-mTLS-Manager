@@ -48,6 +48,8 @@ function canShareFile(file: File): boolean {
     && navigator.canShare({ files: [file] });
 }
 
+const MIN_P12_PASSWORD_LENGTH = 12;
+
 interface CreateModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -104,6 +106,8 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    // Enter-key submits bypass the disabled button; refuse before any certificate is requested.
+    if (password.length < MIN_P12_PASSWORD_LENGTH) return;
     setIsLoading(true);
     setError(null);
     setStatusText('Generating RSA Key Pair (this may take a moment)...');
@@ -341,6 +345,7 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
               <input
                 type="password"
                 required
+                minLength={MIN_P12_PASSWORD_LENGTH}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder="Secure password for .p12 file"
@@ -348,6 +353,11 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
               />
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400">You will need this password to install the certificate on your device.</p>
+            {password.length < MIN_P12_PASSWORD_LENGTH && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                The password protects the private key in the .p12 file and must be at least {MIN_P12_PASSWORD_LENGTH} characters ({password.length}/{MIN_P12_PASSWORD_LENGTH}).
+              </p>
+            )}
           </div>
 
           <div className="pt-4 flex flex-col gap-3">
@@ -362,7 +372,7 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
               </button>
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || password.length < MIN_P12_PASSWORD_LENGTH}
                 className="flex-1 px-4 py-2 text-white font-medium bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-colors disabled:opacity-50 flex justify-center items-center gap-2"
               >
                 {isLoading ? 'Processing...' : 'Create & Download'}
