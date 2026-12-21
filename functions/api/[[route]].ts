@@ -374,6 +374,11 @@ function isServiceIdentity(c: any): boolean {
   return isServiceKey(c.get('userEmail') ?? '');
 }
 
+const HOSTNAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+function isValidHostname(h: unknown): h is string {
+  return typeof h === 'string' && HOSTNAME_RE.test(h);
+}
+
 // mTLS Security Rule description marker used to identify our managed rule
 const MTLS_RULE_DESCRIPTION = '[mTLS Manager] Enforce mTLS authentication';
 
@@ -398,7 +403,11 @@ async function syncMtlsSecurityRule(
   try {
     // 1. Read all current hostnames from DB
     const allAssocs = await db.select().from(hostnameAssociations).all();
-    const hostnames = allAssocs.map(a => a.hostname);
+    const hostnames = allAssocs.map(a => a.hostname).filter(h => {
+      if (isValidHostname(h)) return true;
+      console.warn('SecurityRule: skipping invalid stored hostname:', JSON.stringify(h));
+      return false;
+    });
 
     // 2. Build the expression
     const hostnamesExpr = hostnames.map(h => `"${h}"`).join(' ');
@@ -1074,9 +1083,14 @@ app.post('/hostname-associations', async (c) => {
     return c.json({ error: 'Unauthorized' }, 403);
   }
 
-  const { hostname, mtls_certificate_id } = await c.req.json() as { hostname: string; mtls_certificate_id?: string };
-  if (!hostname || !hostname.trim()) {
+  const body0 = await c.req.json() as { hostname?: unknown; mtls_certificate_id?: string };
+  const mtls_certificate_id = body0.mtls_certificate_id;
+  if (typeof body0.hostname !== 'string' || !body0.hostname.trim()) {
     return c.json({ error: 'Hostname is required' }, 400);
+  }
+  const hostname = body0.hostname.trim().toLowerCase();
+  if (!isValidHostname(hostname)) {
+    return c.json({ error: 'Invalid hostname: use a plain DNS name such as app.example.com (no scheme, path, port or whitespace)' }, 400);
   }
 
   const zoneId = c.env.CLOUDFLARE_ZONE_ID;
