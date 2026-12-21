@@ -177,7 +177,24 @@ app.use('*', async (c, next) => {
     const lastSyncTime = lastSyncMeta ? new Date(lastSyncMeta.value).getTime() : 0;
     const now = Date.now();
 
+    let claimed = false;
     if (now - lastSyncTime > 10 * 60 * 1000) {
+      // Claim the slot before doing any work: a single atomic upsert that only updates when the
+      // previous claim is older than the stale window, so exactly one concurrent caller wins and a
+      // crashed run cannot block sync for longer than that window.
+      const staleCutoff = new Date(now - 5 * 60 * 1000).toISOString();
+      const won = await db.insert(appMetadata).values({
+        key: 'sync_started_at',
+        value: new Date(now).toISOString()
+      }).onConflictDoUpdate({
+        target: appMetadata.key,
+        set: { value: new Date(now).toISOString() },
+        setWhere: lt(appMetadata.value, staleCutoff)
+      }).returning({ key: appMetadata.key }).all();
+      claimed = won.length > 0;
+    }
+
+    if (claimed) {
       console.log('Sync: Initiating Cloudflare sync...');
       const zoneId = c.env.CLOUDFLARE_ZONE_ID;
       const apiToken = c.env.CLOUDFLARE_API_TOKEN;
