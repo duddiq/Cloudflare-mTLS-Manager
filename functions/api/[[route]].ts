@@ -846,7 +846,11 @@ app.delete('/certs/:id', async (c) => {
           'Authorization': `Bearer ${apiToken}`
         }
       });
-      if (!cfResponse.ok) {
+      if (cfResponse.status === 404) {
+        // Already gone at the edge: the desired state is reached, so treat it as a success
+        // instead of blocking the operator on a certificate that no longer exists.
+        console.log(`Cloudflare does not know certificate ${cfId} (404); treating revoke as done.`);
+      } else if (!cfResponse.ok) {
         const errText = await cfResponse.text();
         console.warn('Cloudflare API revoke failed. Error:', errText);
         let message = errText;
