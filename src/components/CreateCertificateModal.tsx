@@ -42,10 +42,33 @@ function isIosDevice(): boolean {
   return /Macintosh/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1;
 }
 
+// Chrome for Android refuses to share file types outside its own allowlist and rejects the
+// promise with NotAllowedError("Permission denied"); .p12 / application/x-pkcs12 is not on it
+// (see components/browser_ui/webshare/android/.../ShareServiceImpl.java in Chromium).
+// canShare() does not catch that, so the allowlist is mirrored here and the share button is
+// simply not offered where it cannot work.
+const SHAREABLE_EXTENSIONS = new Set([
+  'avif', 'bmp', 'css', 'csv', 'ehtml', 'flac', 'gif', 'htm', 'html', 'ico', 'jfif', 'jpeg',
+  'jpg', 'm4a', 'm4v', 'mp3', 'mp4', 'mpeg', 'mpg', 'oga', 'ogg', 'ogm', 'ogv', 'opus', 'pdf',
+  'pjp', 'pjpeg', 'png', 'shtm', 'shtml', 'svg', 'svgz', 'text', 'tif', 'tiff', 'txt', 'wav',
+  'weba', 'webm', 'webp', 'xbm',
+]);
+
+function extensionOf(filename: string): string {
+  const dot = filename.lastIndexOf('.');
+  return dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
+}
+
 function canShareFile(file: File): boolean {
-  return typeof navigator !== 'undefined'
-    && typeof navigator.canShare === 'function'
-    && navigator.canShare({ files: [file] });
+  if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function') return false;
+  if (!navigator.canShare({ files: [file] })) return false;
+  // Chromium enforces its own allowlist (desktop and Android) and rejects anything else with
+  // NotAllowedError after canShare() already said yes. Safari and Firefox do not, so their
+  // answer stands — iOS must keep offering the sheet for .p12.
+  const ua = navigator.userAgent || '';
+  const isChromium = /Chrome\/|Chromium\/|Edg\//.test(ua) && !/Firefox\//.test(ua);
+  if (isChromium && !SHAREABLE_EXTENSIONS.has(extensionOf(file.name))) return false;
+  return true;
 }
 
 const MIN_P12_PASSWORD_LENGTH = 12;
@@ -91,9 +114,15 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
     } catch (err: any) {
       // AbortError means the user dismissed the sheet — not an error, and definitely not a
       // reason to fall back to a download that iOS would route into the profile installer.
-      if (err?.name !== 'AbortError') {
+      if (err?.name === 'AbortError') return;
+      if (isIosDevice()) {
         setError(err?.message || 'Sharing failed. Use "Install on this device", or create the certificate on a computer.');
+        return;
       }
+      // A browser that refuses this file type (Android Chrome: NotAllowedError "Permission
+      // denied") still allows a plain download, so finish the job instead of dead-ending.
+      downloadFile(pendingP12.data, pendingP12.filename);
+      setError('This browser does not allow sharing this file type, so the file was downloaded instead.');
     }
   };
 
@@ -251,8 +280,11 @@ export function CreateCertificateModal({ isOpen, onClose, onSuccess, userRole }:
             </p>
             {!pendingP12.shareable && (
               <p className="text-sm text-amber-700 dark:text-amber-400">
-                This browser cannot open the share sheet, so the file can only be downloaded here. If the
-                download opens the profile installer instead of saving the file, open this page in Safari.
+                {isIosDevice()
+                  ? <>This browser cannot open the share sheet, so the file can only be downloaded here. If the
+                    download opens the profile installer instead of saving the file, open this page in Safari.</>
+                  : <>This browser does not allow sharing a <span className="font-mono">.p12</span> file, so download
+                    it and open it from your Downloads folder in the app that needs it.</>}
               </p>
             )}
 
