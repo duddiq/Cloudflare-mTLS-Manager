@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { certificates, appMetadata } from '../../../src/db/schema';
 import { decryptText } from './crypto';
 import { getEmailProvider } from './email';
@@ -130,6 +130,47 @@ export async function checkAndSendExpiryNotifications(
           `Notification Service: Cert ${cert.commonName} (ID: ${cert.id}) has ${remainingDays} days left. Triggering warning for ${thresholdToNotify} days.`
         );
 
+        // Claim the threshold before sending: a compare-and-swap on the value we read.
+        // Only one of several overlapping runs can win; the others skip this certificate.
+        const previousSent: string | null = cert.expiryNotificationsSent ?? null;
+        const newSentList = Array.from(
+          new Set([...sentList, thresholdToNotify, ...warningDays.filter((t) => t > thresholdToNotify)])
+        ).sort((a, b) => a - b).join(',');
+
+        const claimed = await db
+          .update(certificates)
+          .set({ expiryNotificationsSent: newSentList })
+          .where(
+            and(
+              eq(certificates.id, cert.id),
+              previousSent === null
+                ? isNull(certificates.expiryNotificationsSent)
+                : eq(certificates.expiryNotificationsSent, previousSent)
+            )
+          )
+          .returning({ id: certificates.id })
+          .all();
+
+        if (claimed.length === 0) {
+          console.log(
+            `Notification Service: Cert ${cert.commonName} (ID: ${cert.id}) was claimed by another run; skipping.`
+          );
+          continue;
+        }
+
+        const rollbackClaim = async () => {
+          await db
+            .update(certificates)
+            .set({ expiryNotificationsSent: previousSent })
+            .where(
+              and(
+                eq(certificates.id, cert.id),
+                eq(certificates.expiryNotificationsSent, newSentList)
+              )
+            )
+            .run();
+        };
+
         const emailHtml = getCertificateExpiryEmailTemplate({
           commonName: cert.commonName,
           serialNumber: cert.serialNumber || 'N/A',
@@ -139,26 +180,26 @@ export async function checkAndSendExpiryNotifications(
 
         const subject = `Urgent: mTLS Client Certificate Expiring in ${remainingDays} days`;
 
-        // Send Email
-        const emailResult = await emailProvider.sendEmail({
-          to: cert.issuedTo,
-          subject,
-          html: emailHtml,
-        });
+        // Send Email; release the claim on any failure so the next run retries.
+        let emailResult: { success: boolean; error?: string };
+        try {
+          emailResult = await emailProvider.sendEmail({
+            to: cert.issuedTo,
+            subject,
+            html: emailHtml,
+          });
+        } catch (sendErr: any) {
+          emailResult = { success: false, error: sendErr?.message || String(sendErr) };
+        }
 
         if (emailResult.success) {
           result.sent++;
-          // Update notified thresholds: add current threshold, plus any larger thresholds that are now in the past
-          const newSentList = Array.from(
-            new Set([...sentList, thresholdToNotify, ...warningDays.filter((t) => t > thresholdToNotify)])
-          ).sort((a, b) => a - b).join(',');
-
-          await db
-            .update(certificates)
-            .set({ expiryNotificationsSent: newSentList })
-            .where(eq(certificates.id, cert.id))
-            .run();
         } else {
+          try {
+            await rollbackClaim();
+          } catch (rbErr: any) {
+            console.error(`Notification Service: failed to release claim for cert ${cert.id}: ${rbErr?.message || String(rbErr)}`);
+          }
           const err = `Failed to send email for ${cert.commonName} to ${cert.issuedTo}: ${emailResult.error}`;
           console.error(err);
           result.errors.push(err);
